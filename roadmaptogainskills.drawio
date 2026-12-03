@@ -4,64 +4,63 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="_5mSTuPxr-ZiKRkBDSY7-1" parent="1" style="swimlane;fontStyle=2;childLayout=stackLayout;horizontal=1;startSize=28;horizontalStack=1;resizeParent=1;resizeParentMax=0;resizeLast=0;collapsible=0;marginBottom=0;swimlaneFillColor=none;fontFamily=Permanent Marker;fontSize=16;points=[];verticalAlign=top;stackBorder=0;resizable=1;strokeWidth=2;sketch=1;disableMultiStroke=1;" value="" vertex="1">
-          <mxGeometry height="440" width="540" x="160" y="80" as="geometry" />
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-3" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="ArcGIS Enterprise" vertex="1">
+          <mxGeometry height="20" width="120" x="530" y="430" as="geometry" />
         </mxCell>
-        <object label="TO DO" status="New" id="_5mSTuPxr-ZiKRkBDSY7-2">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-1" style="swimlane;strokeWidth=2;fontFamily=Permanent Marker;html=0;startSize=1;verticalAlign=bottom;spacingBottom=5;points=[];childLayout=stackLayout;stackBorder=20;stackSpacing=20;resizeLast=0;resizeParent=1;horizontalStack=0;collapsible=0;sketch=1;strokeColor=none;fillStyle=solid;fillColor=#A0522D;" vertex="1">
-            <mxGeometry height="412" width="180" y="28" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 1&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-3">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-2" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="21" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 2&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-4">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-2" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="121" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 3&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-5">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-2" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="221" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="DOING" status="In progress" id="_5mSTuPxr-ZiKRkBDSY7-6">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-1" style="swimlane;strokeWidth=2;fontFamily=Permanent Marker;html=0;startSize=1;verticalAlign=bottom;spacingBottom=5;points=[];childLayout=stackLayout;stackBorder=20;stackSpacing=20;resizeLast=0;resizeParent=1;horizontalStack=0;collapsible=0;sketch=1;strokeColor=none;fillStyle=solid;fillColor=#006600;" vertex="1">
-            <mxGeometry height="412" width="180" x="180" y="28" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 4&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-7">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-6" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="21" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 5&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-8">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-6" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="121" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="DONE" status="Completed" id="_5mSTuPxr-ZiKRkBDSY7-9">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-1" style="swimlane;strokeWidth=2;fontFamily=Permanent Marker;html=0;startSize=1;verticalAlign=bottom;spacingBottom=5;points=[];childLayout=stackLayout;stackBorder=20;stackSpacing=20;resizeLast=0;resizeParent=1;horizontalStack=0;collapsible=0;sketch=1;strokeColor=none;fillStyle=solid;fillColor=#1BA1E2;" vertex="1">
-            <mxGeometry height="412" width="180" x="360" y="28" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 6&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-10">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-9" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="21" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 7&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-11">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-9" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="121" as="geometry" />
-          </mxCell>
-        </object>
-        <object label="Task 8&lt;br&gt;&lt;span style=&quot;font-weight: normal&quot;&gt;&lt;i&gt;&lt;font style=&quot;font-size: 10px&quot;&gt;%status%&lt;/font&gt;&lt;/i&gt;&lt;/span&gt;" placeholders="1" id="_5mSTuPxr-ZiKRkBDSY7-12">
-          <mxCell parent="_5mSTuPxr-ZiKRkBDSY7-9" style="whiteSpace=wrap;html=1;strokeWidth=2;fillColor=swimlane;fontStyle=1;spacingTop=0;rounded=1;arcSize=9;points=[];sketch=1;fontFamily=Permanent Marker;hachureGap=8;fillWeight=1;" vertex="1">
-            <mxGeometry height="80" width="140" x="20" y="221" as="geometry" />
-          </mxCell>
-        </object>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-4" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="ArcGIS Pro" vertex="1">
+          <mxGeometry height="20" width="120" x="530" y="460" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-5" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="QGIS" vertex="1">
+          <mxGeometry height="30" width="120" x="590" y="770" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-6" parent="1" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#b1ddf0;strokeColor=#10739e;" value="&lt;span style=&quot;font-size: 13px;&quot;&gt;GIS Enterprise System Architect&lt;/span&gt;" vertex="1">
+          <mxGeometry height="60" width="120" x="130" y="620" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-9" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="ArcGIS" vertex="1">
+          <mxGeometry height="60" width="120" x="360" y="440" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-10" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Hexagon" vertex="1">
+          <mxGeometry height="60" width="120" x="360" y="540" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-11" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="GE Smallworld" vertex="1">
+          <mxGeometry height="60" width="120" x="360" y="640" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-12" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="CARTO" vertex="1">
+          <mxGeometry height="60" width="120" x="365" y="870" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-13" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="ArcGIS Online" vertex="1">
+          <mxGeometry height="60" width="120" x="365" y="930" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-14" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="Open Source" vertex="1">
+          <mxGeometry height="60" width="120" x="360" y="750" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-15" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="Utility Network" vertex="1">
+          <mxGeometry height="20" width="120" x="530" y="490" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-19" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="ERDAS APOLLO" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="530" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-20" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="Luciad Fusion" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="560" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-21" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="GeoMedia WebMap" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="590" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-22" parent="1" style="rounded=0;whiteSpace=wrap;html=1;" value="GeoCloud" vertex="1">
+          <mxGeometry height="60" width="120" x="365" y="990" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-23" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="GridOS Transmission" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="640" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-24" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="GridOS Distribution" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="670" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-25" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="GridOS&amp;nbsp;&lt;span style=&quot;color: rgb(115, 115, 115); font-family: ge-inter-medium; font-size: 14px; letter-spacing: -0.4192px; text-align: start; background-color: rgb(250, 250, 250);&quot;&gt;Orchestration&lt;/span&gt;" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="700" as="geometry" />
+        </mxCell>
+        <mxCell id="NvSU34Oxai8bJ-53n7gT-26" parent="1" style="rounded=1;whiteSpace=wrap;html=1;roundedPerimeter=1;" value="GeoMedia WebMap" vertex="1">
+          <mxGeometry height="20" width="120" x="520" y="730" as="geometry" />
+        </mxCell>
       </root>
     </mxGraphModel>
   </diagram>
