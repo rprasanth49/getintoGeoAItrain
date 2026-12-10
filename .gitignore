@@ -1,0 +1,11 @@
+# Secrets
+.env
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+# Generated reports
+UsingAIToAnalyzeImagery/output/
+.ipynb_checkpoints/
+.DS_Store

@@ -1,0 +1,6 @@
+anthropic>=2.19
+pydantic>=2.8
+requests>=2.32
+pillow>=10
+matplotlib>=3.8
+python-dotenv>=1.0
