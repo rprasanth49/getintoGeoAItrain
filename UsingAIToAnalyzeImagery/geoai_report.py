@@ -128,7 +128,7 @@ def export_imagery(extent):
 
     Finds every NAIP tile from the newest year that overlaps the extent, then reads only the part of each
     tile inside the extent and mosaics them at full resolution (extent["size_px"] square).
-    Returns (image, description of the source)."""
+    Returns (image, source) where source holds the description and the capture date of each tile."""
     west, south = (math.degrees(extent["xmin"] / EARTH_RADIUS),
                    math.degrees(2 * math.atan(math.exp(extent["ymin"] / EARTH_RADIUS)) - math.pi / 2))
     east, north = (math.degrees(extent["xmax"] / EARTH_RADIUS),
@@ -153,10 +153,13 @@ def export_imagery(extent):
             rgb = view.read([1, 2, 3])  # NAIP bands: 1 red, 2 green, 3 blue, 4 near-infrared
         empty = pixels.sum(axis=0) == 0
         pixels[:, empty] = rgb[:, empty]  # fill gaps where the previous tile had no data
-    source = (f"NAIP {newest_year} aerial imagery (USDA, via Microsoft Planetary Computer), captured "
-              f"{', '.join(item['properties']['datetime'][:10] for item in items)}; "
-              f"tiles {', '.join(item['id'] for item in items)}")
-    print(f"   {source}")
+    tile_dates = {item["id"]: item["properties"]["datetime"][:10] for item in items}  # capture date per tile
+    first, last = min(tile_dates.values()), max(tile_dates.values())
+    source = {"name": f"NAIP {newest_year} aerial imagery (USDA, via Microsoft Planetary Computer)",
+              "capture_date": first if first == last else f"{first} to {last}",
+              "tile_dates": tile_dates}
+    source["description"] = f"{source['name']}, captured {source['capture_date']}"
+    print(f"   {source['description']} ({len(items)} tiles)")
     return Image.fromarray(np.moveaxis(pixels, 0, -1)), source
 
 
@@ -268,7 +271,7 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
 
     context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km. Full image {size} x {size} px, "
                f"{m_per_px:.2f} m ({m_per_px / 0.3048:.1f} ft) per pixel, so {CORRIDOR_WIDTH_FT // 2} ft = "
-               f"{CORRIDOR_WIDTH_FT / 2 * 0.3048 / m_per_px:.0f} px. Source: {source}.")
+               f"{CORRIDOR_WIDTH_FT / 2 * 0.3048 / m_per_px:.0f} px. Source: {source['description']}.")
     if corridor is not None:
         context += (f"\nCorridor: OSM overhead power lines, {CORRIDOR_WIDTH_FT} ft total width, "
                     f"{osm['corridor_acres']} acres. Only tiles containing corridor are sent.")
@@ -309,7 +312,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     os.makedirs(folder)
     image.save(os.path.join(folder, "scene.png"))
     with open(os.path.join(folder, "report.json"), "w") as f:
-        json.dump({"report": report, "openstreetmap": osm}, f, indent=2)
+        json.dump({"imagery": source, "report": report, "openstreetmap": osm}, f, indent=2)
     if osm.get("corridor_lonlat"):
         with open(os.path.join(folder, "corridor.geojson"), "w") as f:
             json.dump({"type": "FeatureCollection", "features": [{
@@ -349,7 +352,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     bar_px = 500 / (area_km * 1000 / size)  # 500 m scale bar
     ax.plot([size * 0.03, size * 0.03 + bar_px], [size * 0.96] * 2, color="white", lw=4)
     ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
-    ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}\n"
+    ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
+                 f"imagery captured {source['capture_date']}\n"
                  f"cyan area = {CORRIDOR_WIDTH_FT} ft wide corridor along OSM lines · D = deficiency · "
                  f"V = vegetation · box colour = risk (yellow low → dark red critical) · dashed = inferred")
 
@@ -391,12 +395,14 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
                         else "no overhead lines in OSM here")]
     else:
         osm_items = ["OpenStreetMap data was not available for this run."]
-    header = (f"Location: {lat}, {lon} · Area: {area_km} × {area_km} km · Model: {MODEL} · Date: {date.today()}",
-              f"Imagery: {source}",
+    header = (f"Imagery captured: {source['capture_date']}",
+              f"Location: {lat}, {lon} · Area: {area_km} × {area_km} km · Model: {MODEL} · Report date: {date.today()}",
+              f"Imagery: {source['name']} · tiles: "
+              + ", ".join(f"{tile} ({day})" for tile, day in source["tile_dates"].items()),
               "AI-assisted screening from aerial imagery (about 0.6 m/pixel). It cannot see insulators, hardware or "
               "small defects, and tree heights are estimates. Findings marked inference need field verification.")
 
-    md = [f"# {report['title']}", "", *[f"{line}  " for line in header], "",
+    md = [f"# {report['title']}", "", f"**{header[0]}**  ", *[f"{line}  " for line in header[1:]], "",
           f"**Overall risk: {report['overall_risk'].upper()}**", "", "## Summary", report["summary"], "",
           "![Annotated image](annotated.png)", ""]
     for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
@@ -414,7 +420,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     # HTML report: one self-contained file (the image is embedded), opens in any browser.
     with open(os.path.join(folder, "annotated.png"), "rb") as f:
         image_b64 = base64.b64encode(f.read()).decode()
-    body = [f"<h1>{escape(report['title'])}</h1>", *[f'<p class="meta">{escape(line)}</p>' for line in header],
+    body = [f"<h1>{escape(report['title'])}</h1>", f'<p class="date">{escape(header[0])}</p>',
+            *[f'<p class="meta">{escape(line)}</p>' for line in header[1:]],
             f'<p class="risk {report["overall_risk"]}">Overall risk: {report["overall_risk"].upper()}</p>',
             f"<h2>Summary</h2><p>{escape(report['summary'])}</p>",
             f'<img src="data:image/png;base64,{image_b64}" alt="Annotated image">']
@@ -438,6 +445,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
   th, td {{ border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }}
   th {{ background: #f3f3f3; }}
   .meta {{ color: #555; margin: .2em 0; }}
+  .date {{ font-size: 1.15em; font-weight: bold; margin: .2em 0; }}
   .risk {{ display: inline-block; padding: .3em .8em; border-radius: 4px; font-weight: bold; color: #fff; }}
   .low {{ background: #b8a000; }} .medium {{ background: #e66a2c; }} .high {{ background: #e31a1c; }}
   .critical {{ background: #990000; }}

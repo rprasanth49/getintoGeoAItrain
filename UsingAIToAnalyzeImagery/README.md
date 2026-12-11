@@ -48,7 +48,7 @@ python geoai_report.py 39.7392 -104.9903 3      # LAT LON AREA_KM
 
 Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignored), so runs never overwrite each other:
 
-- `report.html`: the full report with the image built in. Open it in any browser (`open output/*/report.html`).
+- `report.html`: the full report with the image built in. The imagery capture date (per tile, and the range if tiles differ) is shown at the top. Open it in any browser (`open output/*/report.html`).
 - `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, plus a vegetation-cover chart.
 - `corridor.geojson`: the 200 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
 - `report.md`: the same report in Markdown (Cmd+Shift+V in VS Code to preview).
