@@ -1,0 +1,476 @@
+"""Power line corridor inspection from NAIP aerial imagery with Claude.
+
+Usage:
+    python geoai_report.py 39.7392 -104.9903     # LAT LON (contiguous US only)
+    python geoai_report.py 39.7392 -104.9903 3   # LAT LON AREA_KM (default 2)
+
+Steps:
+    1. latlon_to_extent  - turn LAT/LON into a square map extent
+    2. export_imagery    - read NAIP aerial imagery (Microsoft Planetary Computer) for that extent
+    3. get_osm_data      - OpenStreetMap power lines, poles/towers, substations and roads, and the power line
+                           corridor polygon (CORRIDOR_WIDTH_FT wide, centred on the lines)
+    4. analyze_imagery   - Claude inspects the corridor for pole/line deficiencies and vegetation encroachment
+    5. generate_report   - annotated image + HTML and Markdown report + JSON + corridor GeoJSON, in output/
+"""
+import base64
+import json
+import math
+import os
+import sys
+from datetime import date, datetime
+from html import escape
+from io import BytesIO
+
+import anthropic
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.patches as patches
+import matplotlib.pyplot as plt
+import numpy as np
+import rasterio
+import requests
+from dotenv import load_dotenv
+from PIL import Image, ImageDraw
+from rasterio.transform import from_bounds
+from rasterio.vrt import WarpedVRT
+import shapely
+from shapely.geometry import LineString, box, mapping, shape
+from shapely.ops import unary_union
+
+load_dotenv()  # reads ANTHROPIC_API_KEY from .env
+
+MODEL = "claude-opus-5-5"
+CORRIDOR_WIDTH_FT = 200  # total corridor width, centred on the power line (buffer = 100 ft each side)
+GROUND_RES_M = 0.6  # NAIP native resolution, metres per pixel (full detail)
+MAX_PX = 8000       # largest image side; very large areas are read slightly coarser than 0.6 m
+TILE_PX = 1600      # Claude sees the image as tiles of at most 1600 x 1600 px (no downscaling)
+STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"           # NAIP catalogue search
+TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"        # free read token
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
+EARTH_RADIUS = 6378137.0  # metres, used by Web Mercator (EPSG:3857)
+
+PROMPT = f"""You are a utility vegetation-management and line-inspection analyst reviewing aerial imagery
+of an electric power line corridor. The corridor is {CORRIDOR_WIDTH_FT} ft wide in total, centred on the line
+({CORRIDOR_WIDTH_FT // 2} ft each side).
+Areas outside the corridor are darkened; focus on the bright corridor.
+
+Find and report:
+1. Power line and pole deficiencies that can be seen from above: leaning or fallen poles/towers (look at
+   shadow direction and length), damaged or burnt structures, sagging, broken or down conductors, missing
+   spans, structures or buildings encroaching on the corridor, washouts/erosion at structures, blocked access.
+2. Vegetation in the corridor: for each corridor section with trees or shrubs, estimate vegetation cover %,
+   how close the vegetation gets to the conductors, and a risk level. Trees overhanging or touching the
+   conductors, or tall trees that could fall into the line, are high or critical risk.
+
+Rules:
+- Describe ONLY what is visible. Give visual evidence for every finding (shape, colour, texture, shadow).
+- Be honest about resolution: at about 0.6 m per pixel you cannot see insulators, crossarm cracks, hardware,
+  rot or small conductor damage. Do not invent these. Tree heights can only be estimated from shadows.
+- Set is_inference=true when a finding is an interpretation rather than directly visible, and lower confidence.
+- OpenStreetMap (OSM) power line, pole and tower positions are given in full-image pixels. They show where to
+  look but can be outdated: say when the image does not match OSM.
+- You get an overview plus full-detail tiles. For each finding give the tile number and a bounding box in
+  THAT tile's pixel coordinates [x_min, y_min, x_max, y_max], origin top-left of the tile.
+- If nothing is found in a category, return an empty list rather than guessing."""
+
+# The JSON shape Claude must return (enforced by the API's structured outputs).
+CONFIDENCE = {"type": "string", "enum": ["high", "medium", "low"]}
+RISK = {"type": "string", "enum": ["low", "medium", "high", "critical"]}
+LOCATED = {"tile": {"type": "integer"}, "bbox_px": {"type": "array", "items": {"type": "integer"}},
+           "evidence": {"type": "string"}, "confidence": CONFIDENCE, "is_inference": {"type": "boolean"}}
+REPORT_SCHEMA = {
+    "type": "object", "additionalProperties": False,
+    "required": ["title", "summary", "overall_risk", "deficiencies", "vegetation", "observations",
+                 "recommended_actions", "limitations"],
+    "properties": {
+        "title": {"type": "string"},
+        "summary": {"type": "string"},
+        "overall_risk": RISK,
+        "deficiencies": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["type", "description", "severity", *LOCATED],
+            "properties": {"type": {"type": "string", "enum": [
+                               "leaning_or_fallen_structure", "damaged_structure", "sagging_or_down_conductor",
+                               "structure_encroachment", "erosion_or_access_issue", "osm_mismatch", "other"]},
+                           "description": {"type": "string"}, "severity": RISK, **LOCATED}}},
+        "vegetation": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["section", "vegetation_type", "cover_percent", "closest_to_conductor", "risk", *LOCATED],
+            "properties": {"section": {"type": "string"},
+                           "vegetation_type": {"type": "string", "enum": ["trees", "shrubs", "grass", "mixed"]},
+                           "cover_percent": {"type": "number"},
+                           "closest_to_conductor": {"type": "string", "enum": [
+                               "overhanging_or_touching", "within_15ft", "15_to_50ft", "50_to_100ft"]},
+                           "risk": RISK, **LOCATED}}},
+        "observations": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False, "required": ["statement", "confidence", "is_inference"],
+            "properties": {"statement": {"type": "string"}, "confidence": CONFIDENCE,
+                           "is_inference": {"type": "boolean"}}}},
+        "recommended_actions": {"type": "array", "items": {"type": "string"}},
+        "limitations": {"type": "array", "items": {"type": "string"}},
+    },
+}
+
+
+def latlon_to_extent(lat, lon, area_km=2.0):
+    """1. Square extent (Web Mercator metres) of area_km x area_km centred on lat/lon."""
+    x = EARTH_RADIUS * math.radians(lon)
+    y = EARTH_RADIUS * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
+    half = area_km * 1000 / 2 / math.cos(math.radians(lat))  # Web Mercator stretches by 1/cos(lat)
+    size_px = min(MAX_PX, round(area_km * 1000 / GROUND_RES_M))  # image size in pixels (square)
+    return {"xmin": x - half, "ymin": y - half, "xmax": x + half, "ymax": y + half, "wkid": 3857,
+            "size_px": size_px, "m_per_px": area_km * 1000 / size_px}
+
+
+def export_imagery(extent):
+    """2. Read NAIP imagery for the extent from Microsoft Planetary Computer.
+
+    Finds every NAIP tile from the newest year that overlaps the extent, then reads only the part of each
+    tile inside the extent and mosaics them at full resolution (extent["size_px"] square).
+    Returns (image, source) where source holds the description and the capture date of each tile."""
+    west, south = (math.degrees(extent["xmin"] / EARTH_RADIUS),
+                   math.degrees(2 * math.atan(math.exp(extent["ymin"] / EARTH_RADIUS)) - math.pi / 2))
+    east, north = (math.degrees(extent["xmax"] / EARTH_RADIUS),
+                   math.degrees(2 * math.atan(math.exp(extent["ymax"] / EARTH_RADIUS)) - math.pi / 2))
+    search = requests.post(STAC_URL, timeout=60, json={
+        "collections": ["naip"], "bbox": [west, south, east, north], "limit": 100,
+        "sortby": [{"field": "datetime", "direction": "desc"}]})
+    search.raise_for_status()
+    items = search.json()["features"]
+    if not items:
+        sys.exit("No NAIP imagery here. NAIP only covers the contiguous United States.")
+    newest_year = items[0]["properties"]["naip:year"]
+    items = [item for item in items if item["properties"]["naip:year"] == newest_year]
+
+    token = requests.get(TOKEN_URL, timeout=60).json()["token"]  # signs the download URLs
+    size = extent["size_px"]
+    transform = from_bounds(extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"], size, size)
+    pixels = np.zeros((3, size, size), dtype=np.uint8)
+    for item in items:
+        with rasterio.open(f"{item['assets']['image']['href']}?{token}") as tile, \
+             WarpedVRT(tile, crs="EPSG:3857", transform=transform, width=size, height=size) as view:
+            rgb = view.read([1, 2, 3])  # NAIP bands: 1 red, 2 green, 3 blue, 4 near-infrared
+        empty = pixels.sum(axis=0) == 0
+        pixels[:, empty] = rgb[:, empty]  # fill gaps where the previous tile had no data
+    tile_dates = {item["id"]: item["properties"]["datetime"][:10] for item in items}  # capture date per tile
+    first, last = min(tile_dates.values()), max(tile_dates.values())
+    source = {"name": f"NAIP {newest_year} aerial imagery (USDA, via Microsoft Planetary Computer)",
+              "capture_date": first if first == last else f"{first} to {last}",
+              "tile_dates": tile_dates}
+    source["description"] = f"{source['name']}, captured {source['capture_date']}"
+    print(f"   {source['description']} ({len(items)} tiles)")
+    return Image.fromarray(np.moveaxis(pixels, 0, -1)), source
+
+
+def get_osm_data(extent):
+    """3. Get OpenStreetMap power lines, poles, towers, substations and roads inside the extent, and buffer the
+    overhead power lines into the corridor polygon (CORRIDOR_WIDTH_FT total width).
+
+    Positions are converted to image pixels so they can be drawn on the image and checked by Claude."""
+    to_lonlat = lambda x, y: (math.degrees(x / EARTH_RADIUS),
+                              math.degrees(2 * math.atan(math.exp(y / EARTH_RADIUS)) - math.pi / 2))
+    west, south = to_lonlat(extent["xmin"], extent["ymin"])
+    east, north = to_lonlat(extent["xmax"], extent["ymax"])
+    query = f"""[out:json][timeout:60][bbox:{south},{west},{north},{east}];
+        (way[power~"^(line|minor_line|cable)$"]; node[power~"^(pole|tower)$"]; nwr[power=substation];
+         way[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service)(_link)?$"];);
+        out geom;"""
+    try:
+        response = requests.post(OVERPASS_URL, data={"data": query}, timeout=90,
+                                 headers={"User-Agent": "geoai-report-script"})
+        response.raise_for_status()
+        elements = response.json()["elements"]
+    except Exception as error:  # OSM is extra context; the report still works without it
+        print(f"   OpenStreetMap unavailable ({error}), continuing without it")
+        return {}
+
+    # lat/lon -> pixel (x right, y down) in the exported image
+    size = extent["size_px"]
+    to_px = lambda lat, lon: (
+        round((EARTH_RADIUS * math.radians(lon) - extent["xmin"]) / (extent["xmax"] - extent["xmin"]) * size),
+        round((extent["ymax"] - EARTH_RADIUS * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)))
+              / (extent["ymax"] - extent["ymin"]) * size))
+    osm = {"roads": [], "lines": [], "supports": [], "substations": []}
+    for element in elements:
+        tags = element.get("tags", {})
+        kind = tags.get("power")
+        if "highway" in tags:
+            osm["roads"].append({"type": tags["highway"].replace("_link", ""), "name": tags.get("name", ""),
+                                 "px": [to_px(pt["lat"], pt["lon"]) for pt in element.get("geometry", [])]})
+        elif element["type"] == "node" and kind in ("pole", "tower"):
+            osm["supports"].append({"type": kind, "px": to_px(element["lat"], element["lon"])})
+        elif kind in ("line", "minor_line", "cable"):
+            osm["lines"].append({"type": kind, "voltage": tags.get("voltage", "unknown"),
+                                 "name": tags.get("name") or tags.get("operator", ""),
+                                 "px": [to_px(pt["lat"], pt["lon"]) for pt in element.get("geometry", [])]})
+        elif kind == "substation":
+            center = element.get("center") or element.get("bounds") or element
+            lat = center.get("lat", (center.get("minlat", 0) + center.get("maxlat", 0)) / 2)
+            lon = center.get("lon", (center.get("minlon", 0) + center.get("maxlon", 0)) / 2)
+            osm["substations"].append({"name": tags.get("name", ""), "voltage": tags.get("voltage", "unknown"),
+                                       "px": to_px(lat, lon)})
+
+    # Corridor polygon: overhead lines (not underground cables) buffered by half the corridor width each side.
+    overhead = [LineString(line["px"]) for line in osm["lines"]
+                if line["type"] in ("line", "minor_line") and len(line["px"]) > 1]
+    if overhead:
+        buffer_px = CORRIDOR_WIDTH_FT / 2 * 0.3048 / extent["m_per_px"]
+        corridor = unary_union(overhead).buffer(buffer_px).intersection(box(0, 0, size, size))
+        osm["corridor_px"] = mapping(corridor)
+        # same polygon in longitude/latitude, for GIS (saved as corridor.geojson)
+        to_lonlat_array = lambda xy: np.column_stack([  # pixel -> Web Mercator -> lon/lat, for all vertices
+            np.degrees((extent["xmin"] + xy[:, 0] / size * (extent["xmax"] - extent["xmin"])) / EARTH_RADIUS),
+            np.degrees(2 * np.arctan(np.exp((extent["ymax"] - xy[:, 1] / size * (extent["ymax"] - extent["ymin"]))
+                                            / EARTH_RADIUS)) - np.pi / 2)])
+        osm["corridor_lonlat"] = mapping(shapely.transform(corridor, to_lonlat_array))
+        osm["corridor_acres"] = round(corridor.area * extent["m_per_px"] ** 2 / 4046.86, 1)
+    print(f"   OSM: {len(osm['lines'])} power lines, {len(osm['supports'])} poles/towers, "
+          f"{len(osm['substations'])} substations, {len(osm['roads'])} road segments, "
+          f"corridor {osm.get('corridor_acres', 0)} acres")
+    return osm
+
+
+def analyze_imagery(image, source, lat, lon, area_km, osm):
+    """4. Send the corridor (overview plus full-detail tiles) and the OSM data to Claude in one request.
+
+    Outside the corridor is darkened and tiles without corridor are skipped. Returns the report as a dict,
+    with every box converted to full-image pixel coordinates."""
+    size = image.width
+    m_per_px = area_km * 1000 / size
+    corridor = shape(osm["corridor_px"]) if osm.get("corridor_px") else None
+    if corridor is not None:  # darken everything outside the corridor
+        mask = Image.new("L", image.size, 0)
+        draw = ImageDraw.Draw(mask)
+        for polygon in getattr(corridor, "geoms", [corridor]):
+            draw.polygon(list(polygon.exterior.coords), fill=255)
+            for hole in polygon.interiors:
+                draw.polygon(list(hole.coords), fill=0)
+        image = Image.composite(image, Image.eval(image, lambda v: int(v * 0.35)), mask)
+
+    rows = math.ceil(size / TILE_PX)
+    step = math.ceil(size / rows)  # equal tiles of at most TILE_PX
+    tiles = [(x, y) for y in range(0, size, step) for x in range(0, size, step)]  # top-left corners
+    pictures = [(f"Overview of the whole area (downscaled from {size} px):",
+                 image.resize((min(size, TILE_PX),) * 2))]
+    sent = 0
+    for n, (x, y) in enumerate(tiles):
+        if corridor is not None and not corridor.intersects(box(x, y, x + step, y + step)):
+            continue  # no corridor in this tile
+        pictures.append((f"Tile {n}: full detail, covers full-image pixels "
+                         f"x {x}-{min(x + step, size)}, y {y}-{min(y + step, size)}",
+                         image.crop((x, y, min(x + step, size), min(y + step, size)))))
+        sent += 1
+    content = []
+    for label, picture in pictures:  # each picture as JPEG (keeps the request small)
+        buffer = BytesIO()
+        picture.save(buffer, format="JPEG", quality=90)
+        content += [{"type": "text", "text": label},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                 "data": base64.standard_b64encode(buffer.getvalue()).decode()}}]
+
+    context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km. Full image {size} x {size} px, "
+               f"{m_per_px:.2f} m ({m_per_px / 0.3048:.1f} ft) per pixel, so {CORRIDOR_WIDTH_FT // 2} ft = "
+               f"{CORRIDOR_WIDTH_FT / 2 * 0.3048 / m_per_px:.0f} px. Source: {source['description']}.")
+    if corridor is not None:
+        context += (f"\nCorridor: OSM overhead power lines, {CORRIDOR_WIDTH_FT} ft total width, "
+                    f"{osm['corridor_acres']} acres. Only tiles containing corridor are sent.")
+    else:
+        context += ("\nNo OpenStreetMap overhead power lines were found here. Find any visible power lines yourself "
+                    f"and inspect a {CORRIDOR_WIDTH_FT} ft wide corridor centred on them. If none are visible, say so.")
+    if osm:
+        context += "\n\nOpenStreetMap power data, positions in FULL-image pixels:\n" + json.dumps(
+            {"power_lines": osm["lines"], "poles_and_towers": osm["supports"], "substations": osm["substations"]})
+
+    client = anthropic.Anthropic()  # uses ANTHROPIC_API_KEY
+    response = client.beta.messages.create(
+        model=MODEL,
+        max_tokens=16000,
+        system=PROMPT,
+        thinking={"type": "adaptive"},
+        output_config={"effort": "high",
+                       "format": {"type": "json_schema", "schema": REPORT_SCHEMA}},
+        betas=["server-side-fallback-2026-07-01"],
+        fallbacks="default",  # if the model declines, the API retries on a fallback model
+        messages=[{"role": "user", "content": content + [{"type": "text", "text": context}]}],
+    )
+    if response.stop_reason != "end_turn":
+        sys.exit(f"Claude stopped early: {response.stop_reason}")
+    report = json.loads(next(block.text for block in response.content if block.type == "text"))
+    for finding in report["deficiencies"] + report["vegetation"]:  # tile pixel box -> full-image pixel box
+        x, y = tiles[min(max(finding["tile"], 0), len(tiles) - 1)]
+        finding["bbox_px"] = [v + (x if i % 2 == 0 else y) for i, v in enumerate(finding["bbox_px"][:4])]
+    print(f"   {sent} of {len(tiles)} tiles + overview, {response.usage.input_tokens} input / "
+          f"{response.usage.output_tokens} output tokens")
+    return report
+
+
+def generate_report(image, source, report, lat, lon, area_km, osm):
+    """5. Save annotated image, HTML + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
+    folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
+                          f"{lat}_{lon}_{datetime.now():%Y%m%d-%H%M%S}")  # unique folder per run
+    os.makedirs(folder)
+    image.save(os.path.join(folder, "scene.png"))
+    with open(os.path.join(folder, "report.json"), "w") as f:
+        json.dump({"imagery": source, "report": report, "openstreetmap": osm}, f, indent=2)
+    if osm.get("corridor_lonlat"):
+        with open(os.path.join(folder, "corridor.geojson"), "w") as f:
+            json.dump({"type": "FeatureCollection", "features": [{
+                "type": "Feature", "geometry": osm["corridor_lonlat"],
+                "properties": {"width_ft": CORRIDOR_WIDTH_FT, "acres": osm["corridor_acres"]}}]}, f)
+
+    # Annotated image (left) and vegetation chart (right).
+    risk_colors = {"low": "#ffd92f", "medium": "#fc8d62", "high": "#e31a1c", "critical": "#990000"}
+    fig, (ax, chart) = plt.subplots(1, 2, figsize=(24, 14), gridspec_kw={"width_ratios": [2, 1]})
+    ax.imshow(image)
+    ax.axis("off")
+    if osm.get("corridor_px"):  # corridor polygon, light cyan fill
+        corridor = shape(osm["corridor_px"])
+        for polygon in getattr(corridor, "geoms", [corridor]):
+            ax.add_patch(patches.Polygon(list(polygon.exterior.coords), fc="cyan", alpha=0.12, ec="cyan", lw=1.5))
+    for road in osm.get("roads", []):  # OSM roads in white
+        if len(road["px"]) > 1:
+            ax.plot(*zip(*road["px"]), color="white", lw=0.7, alpha=0.5)
+    for line in osm.get("lines", []):  # OSM power lines in cyan, poles/towers as dots, substations as squares
+        if len(line["px"]) > 1:
+            ax.plot(*zip(*line["px"]), color="cyan", lw=1.5, ls=":" if line["type"] == "cable" else "-")
+    for support in osm.get("supports", []):
+        ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
+    for station in osm.get("substations", []):
+        ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
+    for prefix, findings, level in (("V", report["vegetation"], "risk"), ("D", report["deficiencies"], "severity")):
+        for n, item in enumerate(findings, 1):  # vegetation boxes (V1..) and deficiency boxes (D1..)
+            x0, y0, x1, y1 = item["bbox_px"][:4]
+            color = risk_colors[item[level]]
+            ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec=color,
+                                           lw=3 if prefix == "D" else 2, ls="--" if item["is_inference"] else "-"))
+            ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9, fontweight="bold", va="bottom",
+                    bbox={"fc": color, "ec": "none", "pad": 1})
+    size = image.width
+    ax.set_xlim(0, size)
+    ax.set_ylim(size, 0)
+    bar_px = 500 / (area_km * 1000 / size)  # 500 m scale bar
+    ax.plot([size * 0.03, size * 0.03 + bar_px], [size * 0.96] * 2, color="white", lw=4)
+    ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
+    ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
+                 f"imagery captured {source['capture_date']}\n"
+                 f"cyan area = {CORRIDOR_WIDTH_FT} ft wide corridor along OSM lines · D = deficiency · "
+                 f"V = vegetation · box colour = risk (yellow low → dark red critical) · dashed = inferred")
+
+    veg = report["vegetation"]
+    if veg:
+        chart.barh([f"V{n} {v['section'][:28]}" for n, v in enumerate(veg, 1)], [v["cover_percent"] for v in veg],
+                   color=[risk_colors[v["risk"]] for v in veg])
+        chart.invert_yaxis()
+        chart.set_xlim(0, 100)
+    else:
+        chart.text(0.5, 0.5, "No vegetation sections reported", ha="center", transform=chart.transAxes)
+    chart.set_xlabel("vegetation cover in corridor section (%)")
+    chart.set_title("Vegetation encroachment by section")
+    fig.tight_layout()
+    fig.savefig(os.path.join(folder, "annotated.png"), dpi=150)
+    plt.close(fig)
+
+    # Shared text for both report formats
+    tag = lambda item: f"{item['confidence']} confidence" + (", inference" if item["is_inference"] else "")
+    nice = lambda text: text.replace("_", " ")
+    deficiency_rows = [[f"D{n}", nice(d["type"]), d["severity"], d["description"], d["evidence"], tag(d)]
+                       for n, d in enumerate(report["deficiencies"], 1)]
+    vegetation_rows = [[f"V{n}", v["section"], v["vegetation_type"], f"{v['cover_percent']:.0f}%",
+                        nice(v["closest_to_conductor"]), v["risk"], v["evidence"], tag(v)]
+                       for n, v in enumerate(veg, 1)]
+    deficiency_head = ["#", "Type", "Severity", "Description", "Evidence", "Confidence"]
+    vegetation_head = ["#", "Section", "Type", "Cover", "Closest to conductor", "Risk", "Evidence", "Confidence"]
+    observations = [f"{o['statement']} ({tag(o)})" for o in report["observations"]]
+    if osm:
+        osm_items = [f"Power lines: {sum(l['type'] == 'line' for l in osm['lines'])} transmission, "
+                     f"{sum(l['type'] == 'minor_line' for l in osm['lines'])} distribution, "
+                     f"{sum(l['type'] == 'cable' for l in osm['lines'])} underground cable",
+                     f"Voltages (V): {', '.join(sorted({l['voltage'] for l in osm['lines']})) or 'none'}",
+                     f"Towers: {sum(s['type'] == 'tower' for s in osm['supports'])}, "
+                     f"poles: {sum(s['type'] == 'pole' for s in osm['supports'])}",
+                     "Substations: " + (", ".join(s["name"] or "unnamed" for s in osm["substations"]) or "none"),
+                     f"Corridor ({CORRIDOR_WIDTH_FT} ft total width along overhead lines): "
+                     + (f"{osm['corridor_acres']} acres, saved as corridor.geojson" if osm.get("corridor_px")
+                        else "no overhead lines in OSM here")]
+    else:
+        osm_items = ["OpenStreetMap data was not available for this run."]
+    header = (f"Imagery captured: {source['capture_date']}",
+              f"Location: {lat}, {lon} · Area: {area_km} × {area_km} km · Model: {MODEL} · Report date: {date.today()}",
+              f"Imagery: {source['name']} · tiles: "
+              + ", ".join(f"{tile} ({day})" for tile, day in source["tile_dates"].items()),
+              "AI-assisted screening from aerial imagery (about 0.6 m/pixel). It cannot see insulators, hardware or "
+              "small defects, and tree heights are estimates. Findings marked inference need field verification.")
+
+    md = [f"# {report['title']}", "", f"**{header[0]}**  ", *[f"{line}  " for line in header[1:]], "",
+          f"**Overall risk: {report['overall_risk'].upper()}**", "", "## Summary", report["summary"], "",
+          "![Annotated image](annotated.png)", ""]
+    for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                              ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
+        md += [f"## {title}", ""]
+        md += ([f"| {' | '.join(head)} |", "|" + "---|" * len(head)] + [f"| {' | '.join(r)} |" for r in rows]
+               if rows else ["None found."])
+        md.append("")
+    for title, items in (("Observations", observations), ("Recommended actions", report["recommended_actions"]),
+                         ("Limitations", report["limitations"]), ("OpenStreetMap power data", osm_items)):
+        md += [f"## {title}"] + [f"- {item}" for item in items] + [""]
+    with open(os.path.join(folder, "report.md"), "w") as f:
+        f.write("\n".join(md))
+
+    # HTML report: one self-contained file (the image is embedded), opens in any browser.
+    with open(os.path.join(folder, "annotated.png"), "rb") as f:
+        image_b64 = base64.b64encode(f.read()).decode()
+    body = [f"<h1>{escape(report['title'])}</h1>", f'<p class="date">{escape(header[0])}</p>',
+            *[f'<p class="meta">{escape(line)}</p>' for line in header[1:]],
+            f'<p class="risk {report["overall_risk"]}">Overall risk: {report["overall_risk"].upper()}</p>',
+            f"<h2>Summary</h2><p>{escape(report['summary'])}</p>",
+            f'<img src="data:image/png;base64,{image_b64}" alt="Annotated image">']
+    for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                              ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
+        body.append(f"<h2>{title}</h2>")
+        body.append("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
+                    + "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in rows)
+                    + "</table>" if rows else "<p>None found.</p>")
+    for title, items in (("Observations", observations), ("Recommended actions", report["recommended_actions"]),
+                         ("Limitations", report["limitations"]), ("OpenStreetMap power data", osm_items)):
+        body.append(f"<h2>{title}</h2><ul>" + "".join(f"<li>{escape(i)}</li>" for i in items) + "</ul>")
+    html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{escape(report['title'])}</title>
+<style>
+  body {{ font-family: -apple-system, system-ui, sans-serif; max-width: 1100px; margin: 2em auto;
+         padding: 0 1em; line-height: 1.5; color: #222; }}
+  h2 {{ border-bottom: 2px solid #2c7fb8; padding-bottom: .2em; margin-top: 1.6em; }}
+  img {{ max-width: 100%; border: 1px solid #ddd; }}
+  table {{ border-collapse: collapse; width: 100%; font-size: .9em; }}
+  th, td {{ border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f3f3f3; }}
+  .meta {{ color: #555; margin: .2em 0; }}
+  .date {{ font-size: 1.15em; font-weight: bold; margin: .2em 0; }}
+  .risk {{ display: inline-block; padding: .3em .8em; border-radius: 4px; font-weight: bold; color: #fff; }}
+  .low {{ background: #b8a000; }} .medium {{ background: #e66a2c; }} .high {{ background: #e31a1c; }}
+  .critical {{ background: #990000; }}
+</style></head><body>
+{chr(10).join(body)}
+</body></html>"""
+    with open(os.path.join(folder, "report.html"), "w") as f:
+        f.write(html)
+    return folder
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 3:
+        sys.exit("Usage: python geoai_report.py LAT LON [AREA_KM]")
+    lat, lon = float(sys.argv[1]), float(sys.argv[2])
+    area_km = float(sys.argv[3]) if len(sys.argv) > 3 else 2.0
+
+    print("1/5 Converting lat/lon to extent")
+    extent = latlon_to_extent(lat, lon, area_km)
+    print("2/5 Reading NAIP imagery")
+    image, source = export_imagery(extent)
+    print(f"3/5 Getting OpenStreetMap power data and building the {CORRIDOR_WIDTH_FT} ft corridor")
+    osm = get_osm_data(extent)
+    print(f"4/5 Inspecting the corridor with {MODEL}")
+    report = analyze_imagery(image, source, lat, lon, area_km, osm)
+    print("5/5 Generating report")
+    folder = generate_report(image, source, report, lat, lon, area_km, osm)
+    print(f"\n{report['title']} (overall risk: {report['overall_risk']})\n{report['summary']}\n\nSaved to {folder}")
