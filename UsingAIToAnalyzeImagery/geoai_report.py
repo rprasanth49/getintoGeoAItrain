@@ -8,7 +8,7 @@ Steps:
     1. latlon_to_extent  - turn LAT/LON into a square map extent
     2. export_imagery    - download Esri World Imagery for that extent
     3. analyze_imagery   - Claude describes what is visible, as structured JSON
-    4. generate_report   - annotated image + Markdown report + JSON, saved to output/
+    4. generate_report   - annotated image + HTML and Markdown report + JSON, saved to output/
 """
 import base64
 import json
@@ -16,6 +16,7 @@ import math
 import os
 import sys
 from datetime import date
+from html import escape
 from io import BytesIO
 
 import anthropic
@@ -123,7 +124,7 @@ def analyze_imagery(image, lat, lon, area_km):
 
 
 def generate_report(image, report, lat, lon, area_km):
-    """4. Save annotated image, Markdown report and JSON to output/<lat>_<lon>_<date>/."""
+    """4. Save annotated image, HTML + Markdown report and JSON to output/<lat>_<lon>_<date>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
                           f"{lat}_{lon}_{date.today():%Y%m%d}")
     os.makedirs(folder, exist_ok=True)
@@ -170,6 +171,43 @@ def generate_report(image, report, lat, lon, area_km):
     lines += ["", "## Limitations"] + [f"- {item}" for item in report["limitations"]]
     with open(os.path.join(folder, "report.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
+
+    # HTML report: one self-contained file (the image is embedded), opens in any browser.
+    with open(os.path.join(folder, "annotated.png"), "rb") as f:
+        image_b64 = base64.b64encode(f.read()).decode()
+    rows = "".join(
+        f"<tr><td>{n}</td><td>{escape(feat['label'])}</td><td>{feat['confidence']}</td>"
+        f"<td>{'yes' if feat['is_inference'] else 'no'}</td><td>{escape(feat['evidence'])}</td></tr>"
+        for n, feat in enumerate(report["features"], 1))
+    observations = "".join(
+        f"<li>{escape(obs['statement'])} <i>({obs['confidence']} confidence"
+        f"{', inference' if obs['is_inference'] else ''})</i></li>" for obs in report["observations"])
+    limitations = "".join(f"<li>{escape(item)}</li>" for item in report["limitations"])
+    html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{escape(report['title'])}</title>
+<style>
+  body {{ font-family: -apple-system, system-ui, sans-serif; max-width: 1000px; margin: 2em auto;
+         padding: 0 1em; line-height: 1.5; color: #222; }}
+  h2 {{ border-bottom: 2px solid #2c7fb8; padding-bottom: .2em; margin-top: 1.6em; }}
+  img {{ max-width: 100%; border: 1px solid #ddd; }}
+  table {{ border-collapse: collapse; width: 100%; font-size: .9em; }}
+  th, td {{ border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }}
+  th {{ background: #f3f3f3; }}
+  .meta {{ color: #555; }}
+</style></head><body>
+<h1>{escape(report['title'])}</h1>
+<p class="meta"><b>Location:</b> {lat}, {lon} · <b>Area:</b> {area_km} × {area_km} km ·
+  <b>Imagery:</b> Esri World Imagery · <b>Model:</b> {MODEL} · <b>Date:</b> {date.today()}</p>
+<p class="meta">Statements marked <i>inference</i> are interpretations, not directly visible. Verify before use.</p>
+<h2>Summary</h2><p>{escape(report['summary'])}</p>
+<img src="data:image/png;base64,{image_b64}" alt="Annotated image">
+<h2>Features</h2>
+<table><tr><th>#</th><th>Feature</th><th>Confidence</th><th>Inference</th><th>Evidence</th></tr>{rows}</table>
+<h2>Observations</h2><ul>{observations}</ul>
+<h2>Limitations</h2><ul>{limitations}</ul>
+</body></html>"""
+    with open(os.path.join(folder, "report.html"), "w") as f:
+        f.write(html)
     return folder
 
 

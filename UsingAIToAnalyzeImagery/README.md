@@ -9,7 +9,7 @@ The script has four functions, run in order:
 | 1 | `latlon_to_extent(lat, lon, area_km)` | Turns LAT/LON into a square map extent (Web Mercator) of `area_km` × `area_km` |
 | 2 | `export_imagery(extent)` | Downloads the satellite image for that extent (1024 × 1024 px) |
 | 3 | `analyze_imagery(image, lat, lon, area_km)` | Sends the image to Claude. Claude returns JSON: title, summary, land cover, features with pixel boxes, and observations. Each finding has a confidence level and an `is_inference` flag that marks guesses. |
-| 4 | `generate_report(image, report, lat, lon, area_km)` | Saves the annotated image, `report.md` and `report.json` |
+| 4 | `generate_report(image, report, lat, lon, area_km)` | Saves the annotated image, `report.html`, `report.md` and `report.json` |
 
 The prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_SCHEMA`) are defined at the top of the file.
 
@@ -36,7 +36,8 @@ python geoai_report.py 51.95 4.05 3      # LAT LON AREA_KM
 
 Results go to `output/<lat>_<lon>_<date>/` (git-ignored):
 
-- `report.md`: the report. In VS Code, open it and press Cmd+Shift+V to preview it with the image.
+- `report.html`: the full report with the image built in. Open it in any browser (`open output/*/report.html`).
+- `report.md`: the same report in Markdown. In VS Code, press Cmd+Shift+V to preview it.
 - `annotated.png`: the image with numbered feature boxes (dashed = inferred use), a 500 m scale bar, and a land-cover chart.
 - `report.json`: Claude's structured output.
 - `scene.png`: the raw satellite image.
