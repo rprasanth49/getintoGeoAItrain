@@ -40,7 +40,6 @@ MODEL = "claude-opus-5-5"
 IMAGE_PX = 1024  # 1024 x 1024 image, so Claude's pixel coordinates map 1:1
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"           # NAIP catalogue search
 TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"        # free read token
-MAX_TILES = 2  # read from at most two NAIP tiles
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
 EARTH_RADIUS = 6378137.0  # metres, used by Web Mercator (EPSG:3857)
 
@@ -101,22 +100,22 @@ def latlon_to_extent(lat, lon, area_km=2.0):
 def export_imagery(extent):
     """2. Read NAIP imagery for the extent from Microsoft Planetary Computer.
 
-    Finds the newest NAIP tiles covering the extent (at most MAX_TILES, same year), then reads only the
-    part of each tile inside the extent, resampled to IMAGE_PX x IMAGE_PX. Nothing is saved but the result.
+    Finds every NAIP tile from the newest year that overlaps the extent, then reads only the part of each
+    tile inside the extent and mosaics them, resampled to IMAGE_PX x IMAGE_PX.
     Returns (image, description of the source)."""
     west, south = (math.degrees(extent["xmin"] / EARTH_RADIUS),
                    math.degrees(2 * math.atan(math.exp(extent["ymin"] / EARTH_RADIUS)) - math.pi / 2))
     east, north = (math.degrees(extent["xmax"] / EARTH_RADIUS),
                    math.degrees(2 * math.atan(math.exp(extent["ymax"] / EARTH_RADIUS)) - math.pi / 2))
     search = requests.post(STAC_URL, timeout=60, json={
-        "collections": ["naip"], "bbox": [west, south, east, north], "limit": 20,
+        "collections": ["naip"], "bbox": [west, south, east, north], "limit": 100,
         "sortby": [{"field": "datetime", "direction": "desc"}]})
     search.raise_for_status()
     items = search.json()["features"]
     if not items:
         sys.exit("No NAIP imagery here. NAIP only covers the contiguous United States.")
     newest_year = items[0]["properties"]["naip:year"]
-    items = [item for item in items if item["properties"]["naip:year"] == newest_year][:MAX_TILES]
+    items = [item for item in items if item["properties"]["naip:year"] == newest_year]
 
     token = requests.get(TOKEN_URL, timeout=60).json()["token"]  # signs the download URLs
     transform = from_bounds(extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"], IMAGE_PX, IMAGE_PX)

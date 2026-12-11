@@ -7,7 +7,7 @@ The script has five functions, run in order:
 | # | Function | What it does |
 |---|---|---|
 | 1 | `latlon_to_extent(lat, lon, area_km)` | Turns LAT/LON into a square map extent (Web Mercator) of `area_km` × `area_km` |
-| 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue for the extent, takes the newest year, and uses **at most two tiles** (`MAX_TILES`). It reads only the part of each tile inside the extent, resampled to 1024 × 1024 px, so the full tiles (hundreds of MB each) are never downloaded or saved. Returns the image and its source (year, capture dates, tile IDs). |
+| 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue for the extent, and uses **every tile from the newest year** that overlaps it. It reads the part of each tile inside the extent and mosaics them at 1024 × 1024 px. Returns the image and its source (year, capture dates, tile IDs). |
 | 3 | `get_osm_data(extent)` | Gets OpenStreetMap **roads, power lines, poles/towers and substations** for the same area (free Overpass API), with positions converted to image pixels. If OSM is unreachable the run continues without it. |
 | 4 | `analyze_imagery(image, source, lat, lon, area_km, osm)` | Sends the image and the OSM data to Claude. Claude returns JSON: title, summary, land cover, features with pixel boxes, and observations and a power-infrastructure check (which OSM lines/towers it can actually see). Each finding has a confidence level and an `is_inference` flag that marks guesses. OSM is used only as a cross-check, never as proof something is visible. |
 | 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.md` and `report.json` |
