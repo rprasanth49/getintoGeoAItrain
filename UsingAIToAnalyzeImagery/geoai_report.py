@@ -17,7 +17,7 @@ import json
 import math
 import os
 import sys
-from datetime import date
+from datetime import date, datetime
 from html import escape
 from io import BytesIO
 
@@ -303,10 +303,10 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
 
 
 def generate_report(image, source, report, lat, lon, area_km, osm):
-    """5. Save annotated image, HTML + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date>/."""
+    """5. Save annotated image, HTML + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
-                          f"{lat}_{lon}_{date.today():%Y%m%d}")
-    os.makedirs(folder, exist_ok=True)
+                          f"{lat}_{lon}_{datetime.now():%Y%m%d-%H%M%S}")  # unique folder per run
+    os.makedirs(folder)
     image.save(os.path.join(folder, "scene.png"))
     with open(os.path.join(folder, "report.json"), "w") as f:
         json.dump({"report": report, "openstreetmap": osm}, f, indent=2)

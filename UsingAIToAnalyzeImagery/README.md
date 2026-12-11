@@ -46,7 +46,7 @@ python geoai_report.py 39.7392 -104.9903        # LAT LON (2 km × 2 km area)
 python geoai_report.py 39.7392 -104.9903 3      # LAT LON AREA_KM
 ```
 
-Results go to `output/<lat>_<lon>_<date>/` (git-ignored):
+Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignored), so runs never overwrite each other:
 
 - `report.html`: the full report with the image built in. Open it in any browser (`open output/*/report.html`).
 - `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, plus a vegetation-cover chart.
