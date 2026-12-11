@@ -37,7 +37,9 @@ from rasterio.vrt import WarpedVRT
 load_dotenv()  # reads ANTHROPIC_API_KEY from .env
 
 MODEL = "claude-opus-5-5"
-IMAGE_PX = 1024  # 1024 x 1024 image, so Claude's pixel coordinates map 1:1
+GROUND_RES_M = 0.6  # NAIP native resolution, metres per pixel (full detail)
+MAX_PX = 8000       # largest image side; very large areas are read slightly coarser than 0.6 m
+TILE_PX = 1600      # Claude sees the image as tiles of at most 1600 x 1600 px (no downscaling)
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"           # NAIP catalogue search
 TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"        # free read token
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
@@ -49,7 +51,9 @@ Rules:
 - For every claim, give the visual evidence (shape, size, texture, colour, shadow, pattern).
 - Set is_inference=true when you state a use or function (e.g. "warehouse") rather than a visible form
   (e.g. "large flat-roofed building"), and lower the confidence.
-- Bounding boxes are pixel coordinates [x_min, y_min, x_max, y_max], origin top-left. Give 6-15 features.
+- You get an overview of the whole area plus full-detail tiles. Use the tiles for detail.
+  For each feature give the tile number it is in and a bounding box in THAT tile's pixel coordinates
+  [x_min, y_min, x_max, y_max], origin top-left of the tile. Give 6-25 features across the whole area.
 - Land-cover percentages are visual estimates that sum to about 100.
 - Describe the visible road network (main roads, junctions, surfaces) in observations.
 - Pay special attention to electric power infrastructure: transmission towers, poles, line corridors
@@ -76,8 +80,9 @@ REPORT_SCHEMA = {
             "properties": {"cover": {"type": "string"}, "percent": {"type": "number"}}}},
         "features": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
-            "required": ["label", "bbox_px", "evidence", "confidence", "is_inference"],
+            "required": ["label", "tile", "bbox_px", "evidence", "confidence", "is_inference"],
             "properties": {"label": {"type": "string"},
+                           "tile": {"type": "integer"},
                            "bbox_px": {"type": "array", "items": {"type": "integer"}},
                            "evidence": {"type": "string"},
                            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
@@ -94,14 +99,16 @@ def latlon_to_extent(lat, lon, area_km=2.0):
     x = EARTH_RADIUS * math.radians(lon)
     y = EARTH_RADIUS * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2))
     half = area_km * 1000 / 2 / math.cos(math.radians(lat))  # Web Mercator stretches by 1/cos(lat)
-    return {"xmin": x - half, "ymin": y - half, "xmax": x + half, "ymax": y + half, "wkid": 3857}
+    size_px = min(MAX_PX, round(area_km * 1000 / GROUND_RES_M))  # image size in pixels (square)
+    return {"xmin": x - half, "ymin": y - half, "xmax": x + half, "ymax": y + half, "wkid": 3857,
+            "size_px": size_px}
 
 
 def export_imagery(extent):
     """2. Read NAIP imagery for the extent from Microsoft Planetary Computer.
 
     Finds every NAIP tile from the newest year that overlaps the extent, then reads only the part of each
-    tile inside the extent and mosaics them, resampled to IMAGE_PX x IMAGE_PX.
+    tile inside the extent and mosaics them at full resolution (extent["size_px"] square).
     Returns (image, description of the source)."""
     west, south = (math.degrees(extent["xmin"] / EARTH_RADIUS),
                    math.degrees(2 * math.atan(math.exp(extent["ymin"] / EARTH_RADIUS)) - math.pi / 2))
@@ -118,11 +125,12 @@ def export_imagery(extent):
     items = [item for item in items if item["properties"]["naip:year"] == newest_year]
 
     token = requests.get(TOKEN_URL, timeout=60).json()["token"]  # signs the download URLs
-    transform = from_bounds(extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"], IMAGE_PX, IMAGE_PX)
-    pixels = np.zeros((3, IMAGE_PX, IMAGE_PX), dtype=np.uint8)
+    size = extent["size_px"]
+    transform = from_bounds(extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"], size, size)
+    pixels = np.zeros((3, size, size), dtype=np.uint8)
     for item in items:
         with rasterio.open(f"{item['assets']['image']['href']}?{token}") as tile, \
-             WarpedVRT(tile, crs="EPSG:3857", transform=transform, width=IMAGE_PX, height=IMAGE_PX) as view:
+             WarpedVRT(tile, crs="EPSG:3857", transform=transform, width=size, height=size) as view:
             rgb = view.read([1, 2, 3])  # NAIP bands: 1 red, 2 green, 3 blue, 4 near-infrared
         empty = pixels.sum(axis=0) == 0
         pixels[:, empty] = rgb[:, empty]  # fill gaps where the previous tile had no data
@@ -156,9 +164,9 @@ def get_osm_data(extent):
 
     # lat/lon -> pixel (x right, y down) in the exported image
     to_px = lambda lat, lon: (
-        round((EARTH_RADIUS * math.radians(lon) - extent["xmin"]) / (extent["xmax"] - extent["xmin"]) * IMAGE_PX),
+        round((EARTH_RADIUS * math.radians(lon) - extent["xmin"]) / (extent["xmax"] - extent["xmin"]) * extent["size_px"]),
         round((extent["ymax"] - EARTH_RADIUS * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)))
-              / (extent["ymax"] - extent["ymin"]) * IMAGE_PX))
+              / (extent["ymax"] - extent["ymin"]) * extent["size_px"]))
     osm = {"roads": [], "lines": [], "supports": [], "substations": []}
     for element in elements:
         tags = element.get("tags", {})
@@ -184,12 +192,30 @@ def get_osm_data(extent):
 
 
 def analyze_imagery(image, source, lat, lon, area_km, osm):
-    """4. Send the image (and the OSM summary) to Claude and get the report back as a dict."""
-    buffer = BytesIO()
-    image.save(buffer, format="PNG")
-    image_b64 = base64.standard_b64encode(buffer.getvalue()).decode()
-    context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km, "
-               f"about {area_km * 1000 / IMAGE_PX:.1f} m per pixel. Source: {source}.")
+    """4. Send an overview plus full-detail tiles (and the OSM data) to Claude in one request.
+
+    Returns the report as a dict, with every feature box converted to full-image pixel coordinates."""
+    size = image.width
+    rows = math.ceil(size / TILE_PX)
+    step = math.ceil(size / rows)  # equal tiles of at most TILE_PX
+    tiles = [(x, y) for y in range(0, size, step) for x in range(0, size, step)]  # top-left corners
+
+    pictures = [(f"Overview of the whole area (downscaled from {size} px):",
+                 image.resize((min(size, TILE_PX),) * 2))]
+    for n, (x, y) in enumerate(tiles):
+        pictures.append((f"Tile {n}: full detail, covers full-image pixels "
+                         f"x {x}-{min(x + step, size)}, y {y}-{min(y + step, size)}",
+                         image.crop((x, y, min(x + step, size), min(y + step, size)))))
+    content = []
+    for label, picture in pictures:  # each picture as JPEG (keeps the request small)
+        buffer = BytesIO()
+        picture.save(buffer, format="JPEG", quality=90)
+        content += [{"type": "text", "text": label},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg",
+                                                 "data": base64.standard_b64encode(buffer.getvalue()).decode()}}]
+    context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km. Full image "
+               f"{size} x {size} px at about {area_km * 1000 / size:.2f} m per pixel, split into "
+               f"{len(tiles)} tiles. Source: {source}.")
     if osm:
         road_types = {}
         for road in osm["roads"]:
@@ -198,7 +224,7 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
                           "named_roads": sorted({r["name"] for r in osm["roads"] if r["name"]})[:30],
                           "power_lines": osm["lines"], "poles_and_towers": osm["supports"],
                           "substations": osm["substations"]}
-        context += ("\n\nOpenStreetMap data, positions in image pixels (cross-check only):\n"
+        context += ("\n\nOpenStreetMap data, positions in FULL-image pixels (cross-check only):\n"
                     + json.dumps(osm_for_claude))
 
     client = anthropic.Anthropic()  # uses ANTHROPIC_API_KEY
@@ -211,15 +237,18 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
                        "format": {"type": "json_schema", "schema": REPORT_SCHEMA}},
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",  # if the model declines, the API retries on a fallback model
-        messages=[{"role": "user", "content": [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": image_b64}},
-            {"type": "text", "text": context},
-        ]}],
+        messages=[{"role": "user", "content": content + [{"type": "text", "text": context}]}],
     )
     if response.stop_reason != "end_turn":
         sys.exit(f"Claude stopped early: {response.stop_reason}")
     text = next(block.text for block in response.content if block.type == "text")
-    return json.loads(text)
+    report = json.loads(text)
+    for feat in report["features"]:  # tile pixel box -> full-image pixel box
+        x, y = tiles[min(max(feat["tile"], 0), len(tiles) - 1)]
+        feat["bbox_px"] = [v + (x if i % 2 == 0 else y) for i, v in enumerate(feat["bbox_px"][:4])]
+    print(f"   {len(tiles)} tiles + overview, {response.usage.input_tokens} input / "
+          f"{response.usage.output_tokens} output tokens")
+    return report
 
 
 def generate_report(image, source, report, lat, lon, area_km, osm):
@@ -232,7 +261,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         json.dump({"report": report, "openstreetmap": osm}, f, indent=2)
 
     # Annotated image (left) and land-cover chart (right).
-    fig, (ax, chart) = plt.subplots(1, 2, figsize=(16, 9), gridspec_kw={"width_ratios": [2, 1]})
+    fig, (ax, chart) = plt.subplots(1, 2, figsize=(24, 14), gridspec_kw={"width_ratios": [2, 1]})
     ax.imshow(image)
     ax.axis("off")
     for n, feat in enumerate(report["features"], 1):
@@ -252,11 +281,12 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
     for station in osm.get("substations", []):
         ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
-    ax.set_xlim(0, IMAGE_PX)
-    ax.set_ylim(IMAGE_PX, 0)
-    bar_px = 500 / (area_km * 1000 / IMAGE_PX)  # 500 m scale bar
-    ax.plot([30, 30 + bar_px], [IMAGE_PX - 40] * 2, color="white", lw=4)
-    ax.text(30 + bar_px / 2, IMAGE_PX - 55, "500 m", color="white", ha="center", fontweight="bold")
+    size = image.width
+    ax.set_xlim(0, size)
+    ax.set_ylim(size, 0)
+    bar_px = 500 / (area_km * 1000 / size)  # 500 m scale bar
+    ax.plot([size * 0.03, size * 0.03 + bar_px], [size * 0.96] * 2, color="white", lw=4)
+    ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
     ax.set_title(f"{report['title']}\n{lat}, {lon} · {area_km} km wide · dashed box = inferred use\n"
                  f"white = OSM roads · cyan = OSM power lines/poles · magenta = OSM substation")
 
@@ -265,7 +295,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     chart.set_xlabel("% of image (visual estimate)")
     chart.set_title("Land cover")
     fig.tight_layout()
-    fig.savefig(os.path.join(folder, "annotated.png"), dpi=110)
+    fig.savefig(os.path.join(folder, "annotated.png"), dpi=150)
     plt.close(fig)
 
     lines = [f"# {report['title']}", "",
