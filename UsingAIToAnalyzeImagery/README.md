@@ -55,6 +55,10 @@ Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignor
 - `report.json`: Claude's structured output plus the OSM data.
 - `scene.png`: the raw NAIP image.
 
+## Example report
+
+[`examples/SAMPLE_illustrative_synthetic/`](examples/SAMPLE_illustrative_synthetic/) shows what a run produces ([report.md](examples/SAMPLE_illustrative_synthetic/report.md), [annotated.png](examples/SAMPLE_illustrative_synthetic/annotated.png); download `report.html` to view it in a browser). **It is an illustrative sample only**: it was made from a synthetic image and hand-written example findings to show the layout, not from real NAIP imagery or a real Claude analysis, and the location, line and operator are fictional. Replace it with a real run from your Mac when you have one.
+
 ## Cost and run time
 
 Only tiles that contain corridor are sent to Claude, so cost depends on how much line is in the area. A 2 km area costs roughly 20 to 40 cents and takes 1 to 3 minutes on Claude Opus 5.5. The script prints the token counts after each run.
