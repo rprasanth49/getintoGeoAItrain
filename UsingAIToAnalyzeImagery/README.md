@@ -1,18 +1,25 @@
-# Satellite imagery → GIS analyst report (Claude)
+# Power line corridor inspection from aerial imagery (Claude)
 
-`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), has Claude analyze it as a GIS analyst, and writes a report. The approach follows *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
+`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), finds the power lines in OpenStreetMap, builds a **200 ft wide corridor** along them, and has Claude inspect the corridor for **pole and line deficiencies** and **vegetation encroachment**. It writes an HTML report with an annotated image. The idea started from *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
 
 The script has five functions, run in order:
 
 | # | Function | What it does |
 |---|---|---|
-| 1 | `latlon_to_extent(lat, lon, area_km)` | Turns LAT/LON into a square map extent (Web Mercator) of `area_km` × `area_km`, and picks the image size for full NAIP detail (0.6 m per pixel, so 2 km = 3333 px; capped at `MAX_PX` = 8000 px) |
-| 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue for the extent, and uses **every tile from the newest year** that overlaps it. It reads the part of each tile inside the extent and mosaics them at full resolution. Returns the image and its source (year, capture dates, tile IDs). |
-| 3 | `get_osm_data(extent)` | Gets OpenStreetMap **roads, power lines, poles/towers and substations** for the same area (free Overpass API), with positions converted to image pixels. If OSM is unreachable the run continues without it. |
-| 4 | `analyze_imagery(image, source, lat, lon, area_km, osm)` | Cuts the full-detail image into tiles of at most 1600 px (`TILE_PX`; 2 km = 9 tiles) and sends a downscaled overview, the tiles and the OSM data to Claude in **one request**, so it writes one combined report. Claude places each feature box in a tile; the code converts it to full-image pixels. Claude returns JSON: title, summary, land cover, features with pixel boxes, and observations and a power-infrastructure check (which OSM lines/towers it can actually see). Each finding has a confidence level and an `is_inference` flag that marks guesses. OSM is used only as a cross-check, never as proof something is visible. |
-| 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.md` and `report.json` |
+| 1 | `latlon_to_extent(lat, lon, area_km)` | Turns LAT/LON into a square map extent of `area_km` × `area_km`, at full NAIP detail (0.6 m per pixel, so 2 km = 3333 px; capped at `MAX_PX` = 8000 px) |
+| 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue, takes every tile from the newest year that overlaps the extent, reads only the part inside the extent and mosaics it. Returns the image and its source (year, capture dates, tile IDs). |
+| 3 | `get_osm_data(extent)` | Gets OpenStreetMap power lines, poles/towers, substations and roads (free Overpass API). Buffers the overhead lines into the **corridor polygon** (`CORRIDOR_WIDTH_FT` = 200 ft total, 100 ft each side of the line). |
+| 4 | `analyze_imagery(image, source, lat, lon, area_km, osm)` | Darkens everything outside the corridor, cuts the image into tiles of at most 1600 px, and sends Claude an overview plus only the tiles that contain corridor, in one request. Claude returns deficiencies and vegetation sections, each with a risk level, confidence, evidence and an `is_inference` flag. If OSM has no lines here, Claude looks for visible lines itself. |
+| 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.md`, `report.json` and `corridor.geojson` |
 
-The prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_SCHEMA`) are defined at the top of the file.
+The inspection prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_SCHEMA`) are at the top of the file. To change the corridor width, edit `CORRIDOR_WIDTH_FT`.
+
+### What Claude looks for
+
+- **Deficiencies:** leaning or fallen poles/towers (from shadows), damaged structures, sagging or down conductors, buildings or other structures encroaching on the corridor, erosion or access problems, and places where the image doesn't match OSM.
+- **Vegetation:** for each corridor section, the vegetation type, cover %, how close it gets to the conductors (overhanging, within 15 ft, 15 to 50 ft, 50 to 100 ft), and a risk level from low to critical.
+
+**Limits:** at 0.6 m per pixel the imagery can't show insulators, crossarm cracks, hardware or small conductor damage, and tree heights are only estimates from shadows. The prompt tells Claude not to invent these. Treat the output as a screening tool to decide where to send crews, not as a field inspection.
 
 ## Setup (Mac, VS Code, Python 3.12)
 
@@ -30,23 +37,24 @@ Get your API key at https://platform.claude.com. API access is separate from a c
 
 ## Coverage
 
-NAIP covers only the **contiguous United States**. It is aerial photography at 0.6 to 1 m resolution, refreshed every 2 to 3 years per state. For a location outside the US the script stops with a clear message.
+NAIP covers only the **contiguous United States**. It is aerial photography at 0.6 to 1 m resolution, refreshed every 2 to 3 years per state. For a location outside the US the script stops with a clear message. Pick a location on or near a power line; OSM power data is good for transmission lines and patchy for distribution lines.
 
 ## Run
 
 ```bash
-python geoai_report.py 39.7392 -104.9903        # LAT LON (Denver, 2 km × 2 km area)
+python geoai_report.py 39.7392 -104.9903        # LAT LON (2 km × 2 km area)
 python geoai_report.py 39.7392 -104.9903 3      # LAT LON AREA_KM
 ```
 
 Results go to `output/<lat>_<lon>_<date>/` (git-ignored):
 
 - `report.html`: the full report with the image built in. Open it in any browser (`open output/*/report.html`).
-- `report.md`: the same report in Markdown. In VS Code, press Cmd+Shift+V to preview it.
-- `annotated.png`: the image with Claude's numbered feature boxes (dashed = inferred use), OSM overlays (white roads, cyan power lines and poles/towers, magenta substations), a 500 m scale bar, and a land-cover chart.
+- `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, plus a vegetation-cover chart.
+- `corridor.geojson`: the 200 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
+- `report.md`: the same report in Markdown (Cmd+Shift+V in VS Code to preview).
 - `report.json`: Claude's structured output plus the OSM data.
 - `scene.png`: the raw NAIP image.
 
 ## Cost and run time
 
-Claude Opus 5.5 is priced per token, and image tokens grow with the pixel count. A 2 km area (9 tiles plus the overview, about 18,000 image tokens) costs roughly 20 to 40 cents and takes about 1 to 3 minutes. A 5 km area (8000 px, about 25 tiles) uses about 85,000 image tokens, so roughly 50 cents to $1. The script prints the token counts after each run.
+Only tiles that contain corridor are sent to Claude, so cost depends on how much line is in the area. A 2 km area costs roughly 20 to 40 cents and takes 1 to 3 minutes on Claude Opus 5.5. The script prints the token counts after each run.
