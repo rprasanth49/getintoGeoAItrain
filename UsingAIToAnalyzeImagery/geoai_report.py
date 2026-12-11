@@ -7,8 +7,9 @@ Usage:
 Steps:
     1. latlon_to_extent  - turn LAT/LON into a square map extent
     2. export_imagery    - download Esri World Imagery for that extent
-    3. analyze_imagery   - Claude describes what is visible, as structured JSON
-    4. generate_report   - annotated image + HTML and Markdown report + JSON, saved to output/
+    3. get_osm_data      - OpenStreetMap roads, power lines, poles/towers and substations in the same area
+    4. analyze_imagery   - Claude describes what is visible (OSM as a cross-check), as structured JSON
+    5. generate_report   - annotated image + HTML and Markdown report + JSON, saved to output/
 """
 import base64
 import json
@@ -34,6 +35,7 @@ load_dotenv()  # reads ANTHROPIC_API_KEY (and optional ARCGIS_API_KEY) from .env
 MODEL = "claude-opus-5-5"
 IMAGE_PX = 1024  # 1024 x 1024 image, so Claude's pixel coordinates map 1:1
 IMAGERY_URL = "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export"
+OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
 EARTH_RADIUS = 6378137.0  # metres, used by Web Mercator (EPSG:3857)
 
 PROMPT = """You are a senior GIS and remote-sensing analyst. Write an imagery interpretation report.
@@ -43,7 +45,13 @@ Rules:
 - Set is_inference=true when you state a use or function (e.g. "warehouse") rather than a visible form
   (e.g. "large flat-roofed building"), and lower the confidence.
 - Bounding boxes are pixel coordinates [x_min, y_min, x_max, y_max], origin top-left. Give 6-15 features.
-- Land-cover percentages are visual estimates that sum to about 100."""
+- Land-cover percentages are visual estimates that sum to about 100.
+- Describe the visible road network (main roads, junctions, surfaces) in observations.
+- Pay special attention to electric power infrastructure: transmission towers, poles, line corridors
+  (cleared strips, shadows of towers and wires), and substations. Report them in power_infrastructure.
+- You may get OpenStreetMap (OSM) power data with pixel positions. Use it only as a cross-check: for each OSM
+  line or tower group, say whether you can see it in the image, cannot resolve it (poles and wires are often
+  too small), or see something OSM does not map. Never report something as visible only because OSM lists it."""
 
 # The JSON shape Claude must return (enforced by the API's structured outputs).
 FINDING = {"type": "object", "additionalProperties": False,
@@ -53,7 +61,8 @@ FINDING = {"type": "object", "additionalProperties": False,
                           "is_inference": {"type": "boolean"}}}
 REPORT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["title", "summary", "land_cover", "features", "observations", "limitations"],
+    "required": ["title", "summary", "land_cover", "features", "observations", "power_infrastructure",
+                 "limitations"],
     "properties": {
         "title": {"type": "string"},
         "summary": {"type": "string"},
@@ -69,6 +78,7 @@ REPORT_SCHEMA = {
                            "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
                            "is_inference": {"type": "boolean"}}}},
         "observations": {"type": "array", "items": FINDING},
+        "power_infrastructure": {"type": "array", "items": FINDING},
         "limitations": {"type": "array", "items": {"type": "string"}},
     },
 }
@@ -94,13 +104,73 @@ def export_imagery(extent):
     return Image.open(BytesIO(response.content)).convert("RGB")
 
 
-def analyze_imagery(image, lat, lon, area_km):
-    """3. Send the image to Claude and get the report back as a dict."""
+def get_osm_data(extent):
+    """3. Get OpenStreetMap roads, power lines, poles, towers and substations inside the extent.
+
+    Coordinates are converted to image pixels so they can be drawn on the image and checked by Claude."""
+    to_lonlat = lambda x, y: (math.degrees(x / EARTH_RADIUS),
+                              math.degrees(2 * math.atan(math.exp(y / EARTH_RADIUS)) - math.pi / 2))
+    west, south = to_lonlat(extent["xmin"], extent["ymin"])
+    east, north = to_lonlat(extent["xmax"], extent["ymax"])
+    query = f"""[out:json][timeout:60][bbox:{south},{west},{north},{east}];
+        (way[power~"^(line|minor_line|cable)$"]; node[power~"^(pole|tower)$"]; nwr[power=substation];
+         way[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service)(_link)?$"];);
+        out geom;"""
+    try:
+        response = requests.post(OVERPASS_URL, data={"data": query}, timeout=90,
+                                 headers={"User-Agent": "geoai-report-script"})
+        response.raise_for_status()
+        elements = response.json()["elements"]
+    except Exception as error:  # OSM is extra context; the report still works without it
+        print(f"   OpenStreetMap unavailable ({error}), continuing without it")
+        return {}
+
+    # lat/lon -> pixel (x right, y down) in the exported image
+    to_px = lambda lat, lon: (
+        round((EARTH_RADIUS * math.radians(lon) - extent["xmin"]) / (extent["xmax"] - extent["xmin"]) * IMAGE_PX),
+        round((extent["ymax"] - EARTH_RADIUS * math.log(math.tan(math.pi / 4 + math.radians(lat) / 2)))
+              / (extent["ymax"] - extent["ymin"]) * IMAGE_PX))
+    osm = {"roads": [], "lines": [], "supports": [], "substations": []}
+    for element in elements:
+        tags = element.get("tags", {})
+        kind = tags.get("power")
+        if "highway" in tags:
+            osm["roads"].append({"type": tags["highway"].replace("_link", ""), "name": tags.get("name", ""),
+                                 "px": [to_px(pt["lat"], pt["lon"]) for pt in element.get("geometry", [])]})
+        elif element["type"] == "node" and kind in ("pole", "tower"):
+            osm["supports"].append({"type": kind, "px": to_px(element["lat"], element["lon"])})
+        elif kind in ("line", "minor_line", "cable"):
+            osm["lines"].append({"type": kind, "voltage": tags.get("voltage", "unknown"),
+                                 "name": tags.get("name") or tags.get("operator", ""),
+                                 "px": [to_px(pt["lat"], pt["lon"]) for pt in element.get("geometry", [])]})
+        elif kind == "substation":
+            center = element.get("center") or element.get("bounds") or element
+            lat = center.get("lat", (center.get("minlat", 0) + center.get("maxlat", 0)) / 2)
+            lon = center.get("lon", (center.get("minlon", 0) + center.get("maxlon", 0)) / 2)
+            osm["substations"].append({"name": tags.get("name", ""), "voltage": tags.get("voltage", "unknown"),
+                                       "px": to_px(lat, lon)})
+    print(f"   OSM: {len(osm['roads'])} road segments, {len(osm['lines'])} power lines, {len(osm['supports'])} poles/towers, "
+          f"{len(osm['substations'])} substations")
+    return osm
+
+
+def analyze_imagery(image, lat, lon, area_km, osm):
+    """4. Send the image (and the OSM summary) to Claude and get the report back as a dict."""
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     image_b64 = base64.standard_b64encode(buffer.getvalue()).decode()
     context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km, "
                f"about {area_km * 1000 / IMAGE_PX:.1f} m per pixel. Capture date unknown.")
+    if osm:
+        road_types = {}
+        for road in osm["roads"]:
+            road_types[road["type"]] = road_types.get(road["type"], 0) + 1
+        osm_for_claude = {"road_segments_by_type": road_types,
+                          "named_roads": sorted({r["name"] for r in osm["roads"] if r["name"]})[:30],
+                          "power_lines": osm["lines"], "poles_and_towers": osm["supports"],
+                          "substations": osm["substations"]}
+        context += ("\n\nOpenStreetMap data, positions in image pixels (cross-check only):\n"
+                    + json.dumps(osm_for_claude))
 
     client = anthropic.Anthropic()  # uses ANTHROPIC_API_KEY
     response = client.beta.messages.create(
@@ -123,14 +193,14 @@ def analyze_imagery(image, lat, lon, area_km):
     return json.loads(text)
 
 
-def generate_report(image, report, lat, lon, area_km):
-    """4. Save annotated image, HTML + Markdown report and JSON to output/<lat>_<lon>_<date>/."""
+def generate_report(image, report, lat, lon, area_km, osm):
+    """5. Save annotated image, HTML + Markdown report and JSON to output/<lat>_<lon>_<date>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
                           f"{lat}_{lon}_{date.today():%Y%m%d}")
     os.makedirs(folder, exist_ok=True)
     image.save(os.path.join(folder, "scene.png"))
     with open(os.path.join(folder, "report.json"), "w") as f:
-        json.dump(report, f, indent=2)
+        json.dump({"report": report, "openstreetmap": osm}, f, indent=2)
 
     # Annotated image (left) and land-cover chart (right).
     fig, (ax, chart) = plt.subplots(1, 2, figsize=(16, 9), gridspec_kw={"width_ratios": [2, 1]})
@@ -142,10 +212,24 @@ def generate_report(image, report, lat, lon, area_km):
         ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec="yellow", lw=2, ls=style))
         ax.text(x0, y0, str(n), color="black", fontsize=9, fontweight="bold", va="bottom",
                 bbox={"fc": "yellow", "ec": "none", "pad": 1})
+    for road in osm.get("roads", []):  # OSM roads in white (thicker for main roads)
+        if len(road["px"]) > 1:
+            main = road["type"] in ("motorway", "trunk", "primary", "secondary")
+            ax.plot(*zip(*road["px"]), color="white", lw=1.6 if main else 0.7, alpha=0.6)
+    for line in osm.get("lines", []):  # OSM power lines in cyan, poles/towers as dots, substations as squares
+        if len(line["px"]) > 1:
+            ax.plot(*zip(*line["px"]), color="cyan", lw=1.5, alpha=0.8)
+    for support in osm.get("supports", []):
+        ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
+    for station in osm.get("substations", []):
+        ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
+    ax.set_xlim(0, IMAGE_PX)
+    ax.set_ylim(IMAGE_PX, 0)
     bar_px = 500 / (area_km * 1000 / IMAGE_PX)  # 500 m scale bar
     ax.plot([30, 30 + bar_px], [IMAGE_PX - 40] * 2, color="white", lw=4)
     ax.text(30 + bar_px / 2, IMAGE_PX - 55, "500 m", color="white", ha="center", fontweight="bold")
-    ax.set_title(f"{report['title']}\n{lat}, {lon} · {area_km} km wide · dashed box = inferred use")
+    ax.set_title(f"{report['title']}\n{lat}, {lon} · {area_km} km wide · dashed box = inferred use\n"
+                 f"white = OSM roads · cyan = OSM power lines/poles · magenta = OSM substation")
 
     covers = sorted(report["land_cover"], key=lambda c: c["percent"])
     chart.barh([c["cover"] for c in covers], [c["percent"] for c in covers], color="#2c7fb8")
@@ -169,6 +253,31 @@ def generate_report(image, report, lat, lon, area_km):
         note = f"{obs['confidence']} confidence" + (", inference" if obs["is_inference"] else "")
         lines.append(f"- {obs['statement']} *({note})*")
     lines += ["", "## Limitations"] + [f"- {item}" for item in report["limitations"]]
+
+    # Power infrastructure: Claude's findings, then the OpenStreetMap reference data
+    lines += ["", "## Power infrastructure"]
+    for item in report["power_infrastructure"]:
+        note = f"{item['confidence']} confidence" + (", inference" if item["is_inference"] else "")
+        lines.append(f"- {item['statement']} *({note})*")
+    if osm:
+        voltages = sorted({line["voltage"] for line in osm["lines"]})
+        road_types = {}
+        for road in osm["roads"]:
+            road_types[road["type"]] = road_types.get(road["type"], 0) + 1
+        osm_items = ["Road segments: " + (", ".join(f"{k} {v}" for k, v in sorted(road_types.items(), key=lambda kv: -kv[1])) or "none"),
+                     "Named roads: " + (", ".join(sorted({r["name"] for r in osm["roads"] if r["name"]})[:30]) or "none"),
+                     f"Power lines: {sum(l['type'] == 'line' for l in osm['lines'])} transmission, "
+                     f"{sum(l['type'] == 'minor_line' for l in osm['lines'])} minor (distribution), "
+                     f"{sum(l['type'] == 'cable' for l in osm['lines'])} cable",
+                     f"Voltages (V): {', '.join(voltages) or 'none'}",
+                     f"Towers: {sum(s['type'] == 'tower' for s in osm['supports'])}, "
+                     f"poles: {sum(s['type'] == 'pole' for s in osm['supports'])}",
+                     "Substations: " + (", ".join(st["name"] or "unnamed" for st in osm["substations"]) or "none")]
+    else:
+        osm_items = ["OpenStreetMap data was not available for this run."]
+    lines += ["", "## OpenStreetMap roads and power data",
+              "Reference data from OpenStreetMap contributors (drawn on the image: white roads, cyan power).", ""]
+    lines += [f"- {item}" for item in osm_items]
     with open(os.path.join(folder, "report.md"), "w") as f:
         f.write("\n".join(lines) + "\n")
 
@@ -183,6 +292,9 @@ def generate_report(image, report, lat, lon, area_km):
         f"<li>{escape(obs['statement'])} <i>({obs['confidence']} confidence"
         f"{', inference' if obs['is_inference'] else ''})</i></li>" for obs in report["observations"])
     limitations = "".join(f"<li>{escape(item)}</li>" for item in report["limitations"])
+    power = "".join(
+        f"<li>{escape(item['statement'])} <i>({item['confidence']} confidence"
+        f"{', inference' if item['is_inference'] else ''})</i></li>" for item in report["power_infrastructure"])
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{escape(report['title'])}</title>
 <style>
@@ -205,6 +317,10 @@ def generate_report(image, report, lat, lon, area_km):
 <table><tr><th>#</th><th>Feature</th><th>Confidence</th><th>Inference</th><th>Evidence</th></tr>{rows}</table>
 <h2>Observations</h2><ul>{observations}</ul>
 <h2>Limitations</h2><ul>{limitations}</ul>
+<h2>Power infrastructure</h2><ul>{power}</ul>
+<h2>OpenStreetMap roads and power data</h2>
+<p class="meta">Reference data from © OpenStreetMap contributors (drawn on the image: white roads, cyan power).</p>
+<ul>{"".join(f"<li>{escape(item)}</li>" for item in osm_items)}</ul>
 </body></html>"""
     with open(os.path.join(folder, "report.html"), "w") as f:
         f.write(html)
@@ -217,12 +333,14 @@ if __name__ == "__main__":
     lat, lon = float(sys.argv[1]), float(sys.argv[2])
     area_km = float(sys.argv[3]) if len(sys.argv) > 3 else 2.0
 
-    print("1/4 Converting lat/lon to extent")
+    print("1/5 Converting lat/lon to extent")
     extent = latlon_to_extent(lat, lon, area_km)
-    print("2/4 Exporting imagery")
+    print("2/5 Exporting imagery")
     image = export_imagery(extent)
-    print(f"3/4 Analyzing with {MODEL}")
-    report = analyze_imagery(image, lat, lon, area_km)
-    print("4/4 Generating report")
-    folder = generate_report(image, report, lat, lon, area_km)
+    print("3/5 Getting OpenStreetMap roads, power lines and poles")
+    osm = get_osm_data(extent)
+    print(f"4/5 Analyzing with {MODEL}")
+    report = analyze_imagery(image, lat, lon, area_km, osm)
+    print("5/5 Generating report")
+    folder = generate_report(image, report, lat, lon, area_km, osm)
     print(f"\n{report['title']}\n{report['summary']}\n\nSaved to {folder}")
