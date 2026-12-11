@@ -2,4 +2,6 @@ anthropic>=2.19
 requests>=2.32
 pillow>=10
 matplotlib>=3.8
+numpy>=1.26
+rasterio>=1.4
 python-dotenv>=1.0

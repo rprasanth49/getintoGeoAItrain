@@ -1,12 +1,12 @@
 """Satellite imagery -> Claude GIS analyst report.
 
 Usage:
-    python geoai_report.py 51.95 4.05            # LAT LON
-    python geoai_report.py 51.95 4.05 3          # LAT LON AREA_KM (default 2)
+    python geoai_report.py 39.7392 -104.9903     # LAT LON (contiguous US only)
+    python geoai_report.py 39.7392 -104.9903 3   # LAT LON AREA_KM (default 2)
 
 Steps:
     1. latlon_to_extent  - turn LAT/LON into a square map extent
-    2. export_imagery    - download Esri World Imagery for that extent
+    2. export_imagery    - read NAIP aerial imagery (Microsoft Planetary Computer) for that extent
     3. get_osm_data      - OpenStreetMap roads, power lines, poles/towers and substations in the same area
     4. analyze_imagery   - Claude describes what is visible (OSM as a cross-check), as structured JSON
     5. generate_report   - annotated image + HTML and Markdown report + JSON, saved to output/
@@ -27,14 +27,20 @@ matplotlib.use("Agg")
 import matplotlib.patches as patches
 import matplotlib.pyplot as plt
 import requests
+import numpy as np
+import rasterio
 from dotenv import load_dotenv
 from PIL import Image
+from rasterio.transform import from_bounds
+from rasterio.vrt import WarpedVRT
 
-load_dotenv()  # reads ANTHROPIC_API_KEY (and optional ARCGIS_API_KEY) from .env
+load_dotenv()  # reads ANTHROPIC_API_KEY from .env
 
 MODEL = "claude-opus-5-5"
 IMAGE_PX = 1024  # 1024 x 1024 image, so Claude's pixel coordinates map 1:1
-IMAGERY_URL = "https://services.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/export"
+STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"           # NAIP catalogue search
+TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"        # free read token
+MAX_TILES = 2  # read from at most two NAIP tiles
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
 EARTH_RADIUS = 6378137.0  # metres, used by Web Mercator (EPSG:3857)
 
@@ -93,15 +99,39 @@ def latlon_to_extent(lat, lon, area_km=2.0):
 
 
 def export_imagery(extent):
-    """2. Download the satellite image for the extent from Esri World Imagery."""
-    params = {"bbox": f"{extent['xmin']},{extent['ymin']},{extent['xmax']},{extent['ymax']}",
-              "bboxSR": extent["wkid"], "imageSR": extent["wkid"],
-              "size": f"{IMAGE_PX},{IMAGE_PX}", "format": "png", "f": "image"}
-    if os.getenv("ARCGIS_API_KEY"):
-        params["token"] = os.getenv("ARCGIS_API_KEY")
-    response = requests.get(IMAGERY_URL, params=params, timeout=60)
-    response.raise_for_status()
-    return Image.open(BytesIO(response.content)).convert("RGB")
+    """2. Read NAIP imagery for the extent from Microsoft Planetary Computer.
+
+    Finds the newest NAIP tiles covering the extent (at most MAX_TILES, same year), then reads only the
+    part of each tile inside the extent, resampled to IMAGE_PX x IMAGE_PX. Nothing is saved but the result.
+    Returns (image, description of the source)."""
+    west, south = (math.degrees(extent["xmin"] / EARTH_RADIUS),
+                   math.degrees(2 * math.atan(math.exp(extent["ymin"] / EARTH_RADIUS)) - math.pi / 2))
+    east, north = (math.degrees(extent["xmax"] / EARTH_RADIUS),
+                   math.degrees(2 * math.atan(math.exp(extent["ymax"] / EARTH_RADIUS)) - math.pi / 2))
+    search = requests.post(STAC_URL, timeout=60, json={
+        "collections": ["naip"], "bbox": [west, south, east, north], "limit": 20,
+        "sortby": [{"field": "datetime", "direction": "desc"}]})
+    search.raise_for_status()
+    items = search.json()["features"]
+    if not items:
+        sys.exit("No NAIP imagery here. NAIP only covers the contiguous United States.")
+    newest_year = items[0]["properties"]["naip:year"]
+    items = [item for item in items if item["properties"]["naip:year"] == newest_year][:MAX_TILES]
+
+    token = requests.get(TOKEN_URL, timeout=60).json()["token"]  # signs the download URLs
+    transform = from_bounds(extent["xmin"], extent["ymin"], extent["xmax"], extent["ymax"], IMAGE_PX, IMAGE_PX)
+    pixels = np.zeros((3, IMAGE_PX, IMAGE_PX), dtype=np.uint8)
+    for item in items:
+        with rasterio.open(f"{item['assets']['image']['href']}?{token}") as tile, \
+             WarpedVRT(tile, crs="EPSG:3857", transform=transform, width=IMAGE_PX, height=IMAGE_PX) as view:
+            rgb = view.read([1, 2, 3])  # NAIP bands: 1 red, 2 green, 3 blue, 4 near-infrared
+        empty = pixels.sum(axis=0) == 0
+        pixels[:, empty] = rgb[:, empty]  # fill gaps where the previous tile had no data
+    source = (f"NAIP {newest_year} aerial imagery (USDA, via Microsoft Planetary Computer), captured "
+              f"{', '.join(item['properties']['datetime'][:10] for item in items)}; "
+              f"tiles {', '.join(item['id'] for item in items)}")
+    print(f"   {source}")
+    return Image.fromarray(np.moveaxis(pixels, 0, -1)), source
 
 
 def get_osm_data(extent):
@@ -154,13 +184,13 @@ def get_osm_data(extent):
     return osm
 
 
-def analyze_imagery(image, lat, lon, area_km, osm):
+def analyze_imagery(image, source, lat, lon, area_km, osm):
     """4. Send the image (and the OSM summary) to Claude and get the report back as a dict."""
     buffer = BytesIO()
     image.save(buffer, format="PNG")
     image_b64 = base64.standard_b64encode(buffer.getvalue()).decode()
     context = (f"Centre: {lat}, {lon}. North is up. Area: {area_km} km x {area_km} km, "
-               f"about {area_km * 1000 / IMAGE_PX:.1f} m per pixel. Capture date unknown.")
+               f"about {area_km * 1000 / IMAGE_PX:.1f} m per pixel. Source: {source}.")
     if osm:
         road_types = {}
         for road in osm["roads"]:
@@ -193,7 +223,7 @@ def analyze_imagery(image, lat, lon, area_km, osm):
     return json.loads(text)
 
 
-def generate_report(image, report, lat, lon, area_km, osm):
+def generate_report(image, source, report, lat, lon, area_km, osm):
     """5. Save annotated image, HTML + Markdown report and JSON to output/<lat>_<lon>_<date>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
                           f"{lat}_{lon}_{date.today():%Y%m%d}")
@@ -241,7 +271,7 @@ def generate_report(image, report, lat, lon, area_km, osm):
 
     lines = [f"# {report['title']}", "",
              f"**Location:** {lat}, {lon} · **Area:** {area_km} × {area_km} km · "
-             f"**Imagery:** Esri World Imagery · **Model:** {MODEL} · **Date:** {date.today()}", "",
+             f"**Model:** {MODEL} · **Date:** {date.today()}  ", f"**Imagery:** {source}", "",
              "Statements marked *inference* are interpretations, not directly visible. Verify before use.", "",
              "## Summary", report["summary"], "", "![Annotated image](annotated.png)", "",
              "## Features", "", "| # | Feature | Confidence | Inference | Evidence |", "|---|---|---|---|---|"]
@@ -309,7 +339,7 @@ def generate_report(image, report, lat, lon, area_km, osm):
 </style></head><body>
 <h1>{escape(report['title'])}</h1>
 <p class="meta"><b>Location:</b> {lat}, {lon} · <b>Area:</b> {area_km} × {area_km} km ·
-  <b>Imagery:</b> Esri World Imagery · <b>Model:</b> {MODEL} · <b>Date:</b> {date.today()}</p>
+  <b>Model:</b> {MODEL} · <b>Date:</b> {date.today()}<br><b>Imagery:</b> {escape(source)}</p>
 <p class="meta">Statements marked <i>inference</i> are interpretations, not directly visible. Verify before use.</p>
 <h2>Summary</h2><p>{escape(report['summary'])}</p>
 <img src="data:image/png;base64,{image_b64}" alt="Annotated image">
@@ -335,12 +365,12 @@ if __name__ == "__main__":
 
     print("1/5 Converting lat/lon to extent")
     extent = latlon_to_extent(lat, lon, area_km)
-    print("2/5 Exporting imagery")
-    image = export_imagery(extent)
+    print("2/5 Reading NAIP imagery")
+    image, source = export_imagery(extent)
     print("3/5 Getting OpenStreetMap roads, power lines and poles")
     osm = get_osm_data(extent)
     print(f"4/5 Analyzing with {MODEL}")
-    report = analyze_imagery(image, lat, lon, area_km, osm)
+    report = analyze_imagery(image, source, lat, lon, area_km, osm)
     print("5/5 Generating report")
-    folder = generate_report(image, report, lat, lon, area_km, osm)
+    folder = generate_report(image, source, report, lat, lon, area_km, osm)
     print(f"\n{report['title']}\n{report['summary']}\n\nSaved to {folder}")
