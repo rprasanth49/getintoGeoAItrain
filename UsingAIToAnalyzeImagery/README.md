@@ -17,8 +17,8 @@ The inspection prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_
 ### What Claude looks for
 
 - **Deficiencies:** leaning or fallen poles/towers (from shadows), damaged structures, sagging or down conductors, erosion or access problems, and places where the image doesn't match OSM.
-- **Vegetation:** for each corridor section, the vegetation type, cover %, how close it gets to the conductors (overhanging, within 15 ft, 15 to 50 ft, 50 to 100 ft), and a risk level from low to critical.
-- **Encroachments:** non-vegetation objects in the corridor, such as buildings, sheds, fences and walls, pools, vehicles and trailers, heavy equipment, stored material or debris, new construction or earthworks, tanks and signs. Each gets its distance to the conductors (directly under, within 15 ft, 15 to 50 ft, 50 to 100 ft) and a severity. They are marked E1, E2, … on the image and get their own table in the report.
+- **Vegetation:** for each corridor section, the vegetation type, cover %, how close it gets to the conductors (overhanging, within 10 ft, 10 to 20 ft, 20 to 30 ft), and a risk level from low to critical.
+- **Encroachments:** non-vegetation objects in the corridor, such as buildings, sheds, fences and walls, pools, vehicles and trailers, heavy equipment, stored material or debris, new construction or earthworks, tanks and signs. Each gets its distance to the conductors (directly under, within 10 ft, 10 to 20 ft, 20 to 30 ft) and a severity. They are marked E1, E2, … on the image and get their own table in the report.
 
 **Limits:** at 0.6 m per pixel the imagery can't show insulators, crossarm cracks, hardware or small conductor damage, and tree heights are only estimates from shadows. The prompt tells Claude not to invent these. Treat the output as a screening tool to decide where to send crews, not as a field inspection.
 

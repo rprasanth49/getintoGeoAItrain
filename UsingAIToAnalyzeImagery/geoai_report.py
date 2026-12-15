@@ -110,7 +110,7 @@ REPORT_SCHEMA = {
                            "vegetation_type": {"type": "string", "enum": ["trees", "shrubs", "grass", "mixed"]},
                            "cover_percent": {"type": "number"},
                            "closest_to_conductor": {"type": "string", "enum": [
-                               "overhanging_or_touching", "within_15ft", "15_to_50ft", "50_to_100ft"]},
+                               "overhanging_or_touching", "within_10ft", "10_to_20ft", "20_to_30ft"]},
                            "risk": RISK, **LOCATED}}},
         "encroachments": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
@@ -121,7 +121,7 @@ REPORT_SCHEMA = {
                                "sign_or_tower", "other"]},
                            "description": {"type": "string"},
                            "distance_to_conductor": {"type": "string", "enum": [
-                               "directly_under", "within_15ft", "15_to_50ft", "50_to_100ft"]},
+                               "directly_under", "within_10ft", "10_to_20ft", "20_to_30ft"]},
                            "severity": RISK, **LOCATED}}},
         "observations": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["statement", "confidence", "is_inference"],
