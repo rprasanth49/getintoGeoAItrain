@@ -17,6 +17,7 @@ import json
 import math
 import os
 import sys
+import time
 from datetime import date, datetime
 from html import escape
 from io import BytesIO
@@ -49,6 +50,8 @@ TILE_PX = 1600      # Claude sees the image as tiles of at most 1600 x 1600 px (
 STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1/search"           # NAIP catalogue search
 TOKEN_URL = "https://planetarycomputer.microsoft.com/api/sas/v1/token/naip"        # free read token
 OVERPASS_URL = "https://overpass-api.de/api/interpreter"  # free OpenStreetMap query service
+OSM_RETRIES = 3          # if the OpenStreetMap query fails, retry up to 3 times...
+OSM_RETRY_WAIT_S = 180   # ...waiting 3 minutes before each retry
 EARTH_RADIUS = 6378137.0  # metres, used by Web Mercator (EPSG:3857)
 
 PROMPT = f"""You are a utility vegetation-management and line-inspection analyst reviewing aerial imagery
@@ -197,14 +200,20 @@ def get_osm_data(extent):
         (way[power~"^(line|minor_line|cable)$"]; node[power~"^(pole|tower)$"]; nwr[power=substation];
          way[highway~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service)(_link)?$"];);
         out geom;"""
-    try:
-        response = requests.post(OVERPASS_URL, data={"data": query}, timeout=90,
-                                 headers={"User-Agent": "geoai-report-script"})
-        response.raise_for_status()
-        elements = response.json()["elements"]
-    except Exception as error:  # OSM is extra context; the report still works without it
-        print(f"   OpenStreetMap unavailable ({error}), continuing without it")
-        return {}
+    for attempt in range(1 + OSM_RETRIES):  # first try, then up to OSM_RETRIES retries
+        try:
+            response = requests.post(OVERPASS_URL, data={"data": query}, timeout=90,
+                                     headers={"User-Agent": "geoai-report-script"})
+            response.raise_for_status()
+            elements = response.json()["elements"]
+            break
+        except Exception as error:  # Overpass is often busy (502/504); wait and try again
+            if attempt == OSM_RETRIES:  # OSM is extra context; the report still works without it
+                print(f"   OpenStreetMap unavailable ({error}), continuing without it")
+                return {}
+            print(f"   OpenStreetMap unavailable ({error}), retry {attempt + 1} of {OSM_RETRIES} "
+                  f"in {OSM_RETRY_WAIT_S // 60} min")
+            time.sleep(OSM_RETRY_WAIT_S)
 
     # lat/lon -> pixel (x right, y down) in the exported image
     size = extent["size_px"]
