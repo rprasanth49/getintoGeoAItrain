@@ -32,7 +32,7 @@ import rasterio
 import requests
 from dotenv import load_dotenv
 from fpdf import FPDF, FontFace
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
 import shapely
@@ -415,6 +415,25 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         fig.savefig(os.path.join(folder, filename), dpi=150)
     plt.close(fig)
 
+    # Close-up of each encroachment: a full-resolution crop around its box, saved as closeups/E1.png, E2.png, ...
+    os.makedirs(os.path.join(folder, "closeups"))
+    closeups = []
+    for n, e in enumerate(report["encroachments"], 1):
+        x0, y0, x1, y1 = e["bbox_px"][:4]
+        pad = max(40, x1 - x0, y1 - y0)  # show the surroundings too
+        left, top = max(0, int(x0 - pad)), max(0, int(y0 - pad))
+        crop = image.crop((left, top, min(image.width, int(x1 + pad)), min(image.height, int(y1 + pad)))).convert("RGB")
+        scale = max(1, round(500 / max(crop.size)))  # enlarge small crops; nearest keeps the real pixels sharp
+        crop = crop.resize((crop.width * scale, crop.height * scale), Image.NEAREST)
+        draw = ImageDraw.Draw(crop)
+        box = [(x0 - left) * scale, (y0 - top) * scale, (x1 - left) * scale, (y1 - top) * scale]
+        draw.rectangle(box, outline=risk_colors[e["severity"]], width=max(4, crop.width // 150))
+        draw.text((box[0] + 4, box[1] + 2), f"E{n}", fill="white", stroke_width=2, stroke_fill="black",
+                  font=ImageFont.load_default(size=max(22, crop.width // 25)))
+        crop.save(os.path.join(folder, "closeups", f"E{n}.png"))
+        closeups.append((f"closeups/E{n}.png", f"E{n} · {e['type'].replace('_', ' ')} · "
+                         f"{e['distance_to_conductor'].replace('_', ' ')} · {e['severity']}"))
+
     # Shared text for both report formats
     tag = lambda item: f"{item['confidence']} confidence" + (", inference" if item["is_inference"] else "")
     nice = lambda text: text.replace("_", " ")
@@ -461,6 +480,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         md += ([f"| {' | '.join(head)} |", "|" + "---|" * len(head)] + [f"| {' | '.join(r)} |" for r in rows]
                if rows else ["None found."])
         md.append("")
+        if head is encroachment_head and closeups:
+            md += ["### Encroachment close-ups", ""] + [f"![{caption}]({path})  \n{caption}\n" for path, caption in closeups]
     for title, items in (("Observations", observations), ("Recommended actions", report["recommended_actions"]),
                          ("Limitations", report["limitations"]), ("OpenStreetMap power data", osm_items)):
         md += [f"## {title}"] + [f"- {item}" for item in items] + [""]
@@ -469,7 +490,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
 
     # HTML report: one self-contained file (the image is embedded), opens in any browser.
     image_b64 = {}
-    for name in ("annotated.png", "annotated_encroachments.png"):
+    for name in ("annotated.png", "annotated_encroachments.png", *[path for path, _ in closeups]):
         with open(os.path.join(folder, name), "rb") as f:
             image_b64[name] = base64.b64encode(f.read()).decode()
     body = [f"<h1>{escape(report['title'])}</h1>", f'<p class="date">{escape(header[0])}</p>',
@@ -486,6 +507,10 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         body.append("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
                     + "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in rows)
                     + "</table>" if rows else "<p>None found.</p>")
+        if head is encroachment_head and closeups:
+            body.append("<h3>Encroachment close-ups</h3>" + "".join(
+                f'<figure><img src="data:image/png;base64,{image_b64[path]}" alt="{escape(caption)}">'
+                f"<figcaption>{escape(caption)}</figcaption></figure>" for path, caption in closeups))
     for title, items in (("Observations", observations), ("Recommended actions", report["recommended_actions"]),
                          ("Limitations", report["limitations"]), ("OpenStreetMap power data", osm_items)):
         body.append(f"<h2>{title}</h2><ul>" + "".join(f"<li>{escape(i)}</li>" for i in items) + "</ul>")
@@ -496,6 +521,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
          padding: 0 1em; line-height: 1.5; color: #222; }}
   h2 {{ border-bottom: 2px solid #2c7fb8; padding-bottom: .2em; margin-top: 1.6em; }}
   img {{ max-width: 100%; border: 1px solid #ddd; }}
+  figure {{ display: inline-block; width: 31%; margin: 0 1% 1em 0; vertical-align: top; }}
+  figcaption {{ font-size: .85em; color: #444; }}
   table {{ border-collapse: collapse; width: 100%; font-size: .9em; }}
   th, td {{ border: 1px solid #ddd; padding: 4px 8px; text-align: left; vertical-align: top; }}
   th {{ background: #f3f3f3; }}
@@ -532,6 +559,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
                 ("Pole and line deficiencies", deficiency_head, deficiency_rows),
                 ("Encroachments map", "image", "annotated_encroachments.png"),
                 ("Encroachments in the corridor", encroachment_head, encroachment_rows),
+                *([("Encroachment close-ups", "closeups", closeups)] if closeups else []),
                 ("Vegetation in the corridor", vegetation_head, vegetation_rows),
                 ("Observations", "list", observations), ("Recommended actions", "list", report["recommended_actions"]),
                 ("Limitations", "list", report["limitations"]), ("OpenStreetMap power data", "list", osm_items)]
@@ -545,6 +573,20 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
             pdf.image(os.path.join(folder, content), w=pdf.epw)
         elif kind == "text":
             pdf.multi_cell(0, 5, content, new_x="LMARGIN", new_y="NEXT")
+        elif kind == "closeups":  # three per row, caption under each
+            w = (pdf.epw - 10) / 3
+            for i, (path, caption) in enumerate(content):
+                if i % 3 == 0:
+                    if i:
+                        pdf.set_y(y + w + 8)
+                    if pdf.will_page_break(w + 8):
+                        pdf.add_page()
+                    y = pdf.get_y()
+                x = pdf.l_margin + (i % 3) * (w + 5)
+                pdf.image(os.path.join(folder, path), x=x, y=y, w=w, h=w, keep_aspect_ratio=True)
+                pdf.set_xy(x, y + w + 1)
+                pdf.cell(w, 5, caption)
+            pdf.set_y(y + w + 8)
         elif kind == "list":
             for item in content:
                 pdf.multi_cell(0, 5, f"•  {item}", new_x="LMARGIN", new_y="NEXT")

@@ -52,6 +52,7 @@ Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignor
 - `report.html`: the full report with the image built in. The imagery capture date (per tile, and the range if tiles differ) is shown at the top. Open it in any browser (`open output/*/report.html`).
 - `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, a legend with the counts, plus a vegetation-cover chart.
 - `annotated_encroachments.png`: the same map with only the encroachment boxes (E1, E2, …) coloured by severity, plus a list of the encroachments. Shown next to the encroachments table in every report.
+- `closeups/E1.png`, `E2.png`, …: a full-resolution close-up of each encroachment with its box drawn, shown under the encroachments table in every report.
 - `corridor.geojson`: the 60 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
 - `report.pdf`: the same report as a PDF (landscape Letter), for printing or emailing.
 - `report.md`: the same report in Markdown (Cmd+Shift+V in VS Code to preview).
