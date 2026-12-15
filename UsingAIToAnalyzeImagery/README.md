@@ -1,6 +1,6 @@
 # Power line corridor inspection from aerial imagery (Claude)
 
-`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), finds the power lines in OpenStreetMap, builds a **200 ft wide corridor** along them, and has Claude inspect the corridor for **pole and line deficiencies**, **vegetation**, and **other encroachments** (buildings, sheds, fences, pools, vehicles, equipment, debris, new construction). It writes an HTML report with an annotated image. The idea started from *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
+`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), finds the power lines in OpenStreetMap, builds a **60 ft wide corridor** along them, and has Claude inspect the corridor for **pole and line deficiencies**, **vegetation**, and **other encroachments** (buildings, sheds, fences, pools, vehicles, equipment, debris, new construction). It writes an HTML report with an annotated image. The idea started from *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
 
 The script has five functions, run in order:
 
@@ -8,7 +8,7 @@ The script has five functions, run in order:
 |---|---|---|
 | 1 | `latlon_to_extent(lat, lon, area_km)` | Turns LAT/LON into a square map extent of `area_km` × `area_km`, at full NAIP detail (0.6 m per pixel, so 2 km = 3333 px; capped at `MAX_PX` = 8000 px) |
 | 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue, takes every tile from the newest year that overlaps the extent, reads only the part inside the extent and mosaics it. Returns the image and its source (year, capture dates, tile IDs). |
-| 3 | `get_osm_data(extent)` | Gets OpenStreetMap power lines, poles/towers, substations and roads (free Overpass API). Buffers the overhead lines into the **corridor polygon** (`CORRIDOR_WIDTH_FT` = 200 ft total, 100 ft each side of the line). |
+| 3 | `get_osm_data(extent)` | Gets OpenStreetMap power lines, poles/towers, substations and roads (free Overpass API). Buffers the overhead lines into the **corridor polygon** (`CORRIDOR_WIDTH_FT` = 60 ft total, 30 ft each side of the line). |
 | 4 | `analyze_imagery(image, source, lat, lon, area_km, osm)` | Darkens everything outside the corridor, cuts the image into tiles of at most 1600 px, and sends Claude an overview plus only the tiles that contain corridor, in one request. Claude returns deficiencies and vegetation sections, each with a risk level, confidence, evidence and an `is_inference` flag. If OSM has no lines here, Claude looks for visible lines itself. |
 | 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.md`, `report.json` and `corridor.geojson` |
 
@@ -51,7 +51,7 @@ Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignor
 
 - `report.html`: the full report with the image built in. The imagery capture date (per tile, and the range if tiles differ) is shown at the top. Open it in any browser (`open output/*/report.html`).
 - `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, plus a vegetation-cover chart.
-- `corridor.geojson`: the 200 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
+- `corridor.geojson`: the 60 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
 - `report.md`: the same report in Markdown (Cmd+Shift+V in VS Code to preview).
 - `report.json`: Claude's structured output plus the OSM data.
 - `scene.png`: the raw NAIP image.

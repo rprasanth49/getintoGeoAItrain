@@ -41,7 +41,7 @@ from shapely.ops import unary_union
 load_dotenv()  # reads ANTHROPIC_API_KEY from .env
 
 MODEL = "claude-opus-5-5"
-CORRIDOR_WIDTH_FT = 200  # total corridor width, centred on the power line (buffer = 100 ft each side)
+CORRIDOR_WIDTH_FT = 60  # total corridor width, centred on the power line (buffer = 30 ft each side)
 GROUND_RES_M = 0.6  # NAIP native resolution, metres per pixel (full detail)
 MAX_PX = 8000       # largest image side; very large areas are read slightly coarser than 0.6 m
 TILE_PX = 1600      # Claude sees the image as tiles of at most 1600 x 1600 px (no downscaling)
