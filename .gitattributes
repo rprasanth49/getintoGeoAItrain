@@ -1,0 +1,6 @@
+# Language stats on GitHub (linguist).
+# Sample and generated reports are output, not source: keep them out of the language bar.
+UsingAIToAnalyzeImagery/examples/** linguist-generated=true
+*.html linguist-generated=true
+# Notebooks are Python code: count them as Python instead of "Jupyter Notebook".
+*.ipynb linguist-language=Python
