@@ -1,6 +1,6 @@
 # Power line corridor inspection from aerial imagery (Claude)
 
-`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), finds the power lines in OpenStreetMap, builds a **200 ft wide corridor** along them, and has Claude inspect the corridor for **pole and line deficiencies** and **vegetation encroachment**. It writes an HTML report with an annotated image. The idea started from *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
+`geoai_report.py` takes a latitude and longitude, reads **NAIP** aerial imagery of the area from [Microsoft Planetary Computer](https://planetarycomputer.microsoft.com/dataset/naip), finds the power lines in OpenStreetMap, builds a **200 ft wide corridor** along them, and has Claude inspect the corridor for **pole and line deficiencies**, **vegetation**, and **other encroachments** (buildings, sheds, fences, pools, vehicles, equipment, debris, new construction). It writes an HTML report with an annotated image. The idea started from *[How we built a geospatial AI that analyzes satellite images and writes reports](https://medium.com/geospatial-intelligence/how-we-built-a-geospatial-ai-that-analyzes-satellite-images-and-writes-reports-9485ba217124)*.
 
 The script has five functions, run in order:
 
@@ -16,8 +16,9 @@ The inspection prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_
 
 ### What Claude looks for
 
-- **Deficiencies:** leaning or fallen poles/towers (from shadows), damaged structures, sagging or down conductors, buildings or other structures encroaching on the corridor, erosion or access problems, and places where the image doesn't match OSM.
+- **Deficiencies:** leaning or fallen poles/towers (from shadows), damaged structures, sagging or down conductors, erosion or access problems, and places where the image doesn't match OSM.
 - **Vegetation:** for each corridor section, the vegetation type, cover %, how close it gets to the conductors (overhanging, within 15 ft, 15 to 50 ft, 50 to 100 ft), and a risk level from low to critical.
+- **Encroachments:** non-vegetation objects in the corridor, such as buildings, sheds, fences and walls, pools, vehicles and trailers, heavy equipment, stored material or debris, new construction or earthworks, tanks and signs. Each gets its distance to the conductors (directly under, within 15 ft, 15 to 50 ft, 50 to 100 ft) and a severity. They are marked E1, E2, … on the image and get their own table in the report.
 
 **Limits:** at 0.6 m per pixel the imagery can't show insulators, crossarm cracks, hardware or small conductor damage, and tree heights are only estimates from shadows. The prompt tells Claude not to invent these. Treat the output as a screening tool to decide where to send crews, not as a field inspection.
 
