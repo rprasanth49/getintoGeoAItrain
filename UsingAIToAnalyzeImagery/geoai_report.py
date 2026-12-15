@@ -365,9 +365,21 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
             x0, y0, x1, y1 = item["bbox_px"][:4]
             color = risk_colors[item[level]]
             ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec=color,
-                                           lw=2 if prefix == "V" else 3, ls="--" if item["is_inference"] else "-"))
-            ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9, fontweight="bold", va="bottom",
-                    bbox={"fc": color, "ec": "none", "pad": 1})
+                                           lw=2 if prefix == "V" else 3, ls="--" if item["is_inference"] else "-",
+                                           hatch="///" if prefix == "E" else None))  # encroachments are hatched
+            ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9 if prefix == "V" else 11, fontweight="bold",
+                    va="bottom", bbox={"fc": color, "ec": "white" if prefix == "E" else "none", "pad": 1.5})
+    legend = [patches.Patch(fc="cyan", alpha=0.3, ec="cyan", label=f"{CORRIDOR_WIDTH_FT} ft corridor"),
+              plt.Line2D([], [], color="cyan", lw=1.5, label="OSM power line"),
+              plt.Line2D([], [], ls="", marker="o", color="cyan", mec="black", label="OSM pole / tower"),
+              plt.Line2D([], [], ls="", marker="s", color="magenta", mec="black", label="OSM substation"),
+              patches.Patch(fill=False, ec="black", lw=3, label=f"D = deficiency ({len(report['deficiencies'])})"),
+              patches.Patch(fill=False, ec="black", lw=3, hatch="///",
+                            label=f"E = encroachment ({len(report['encroachments'])})"),
+              patches.Patch(fill=False, ec="black", lw=2, label=f"V = vegetation ({len(report['vegetation'])})"),
+              patches.Patch(fill=False, ec="black", lw=2, ls="--", label="dashed = inferred"),
+              *[patches.Patch(color=c, label=f"{level} risk") for level, c in risk_colors.items()]]
+    ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=6, fontsize=10)  # below the image
     size = image.width
     ax.set_xlim(0, size)
     ax.set_ylim(size, 0)
@@ -376,8 +388,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
     ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
                  f"imagery captured {source['capture_date']}\n"
-                 f"cyan area = {CORRIDOR_WIDTH_FT} ft wide corridor along OSM lines · D = deficiency · "
-                 f"E = encroachment · V = vegetation · box colour = risk (yellow low → dark red critical) · dashed = inferred")
+                 f"{len(report['deficiencies'])} deficiencies (D) · {len(report['encroachments'])} encroachments (E, hatched) · "
+                 f"{len(report['vegetation'])} vegetation sections (V) · box colour = risk")
 
     veg = report["vegetation"]
     if veg:
