@@ -10,7 +10,7 @@ Steps:
     3. get_osm_data      - OpenStreetMap power lines, poles/towers, substations and roads, and the power line
                            corridor polygon (CORRIDOR_WIDTH_FT wide, centred on the lines)
     4. analyze_imagery   - Claude inspects the corridor for pole/line deficiencies, vegetation and other encroachments
-    5. generate_report   - annotated image + HTML and Markdown report + JSON + corridor GeoJSON, in output/
+    5. generate_report   - annotated image + HTML, PDF and Markdown report + JSON + corridor GeoJSON, in output/
 """
 import base64
 import json
@@ -31,6 +31,7 @@ import numpy as np
 import rasterio
 import requests
 from dotenv import load_dotenv
+from fpdf import FPDF, FontFace
 from PIL import Image, ImageDraw
 from rasterio.transform import from_bounds
 from rasterio.vrt import WarpedVRT
@@ -326,7 +327,7 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
 
 
 def generate_report(image, source, report, lat, lon, area_km, osm):
-    """5. Save annotated image, HTML + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
+    """5. Save annotated image, HTML + PDF + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
                           f"{lat}_{lon}_{datetime.now():%Y%m%d-%H%M%S}")  # unique folder per run
     os.makedirs(folder)
@@ -480,6 +481,55 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
 </body></html>"""
     with open(os.path.join(folder, "report.html"), "w") as f:
         f.write(html)
+
+    # PDF report: same content as the HTML. Uses the DejaVu font that ships with matplotlib (handles any text).
+    fonts = os.path.join(matplotlib.get_data_path(), "fonts", "ttf")
+    pdf = FPDF(orientation="landscape", format="letter")
+    pdf.add_font("DejaVu", "", os.path.join(fonts, "DejaVuSans.ttf"))
+    pdf.add_font("DejaVu", "B", os.path.join(fonts, "DejaVuSans-Bold.ttf"))
+    pdf.set_margins(12, 12)
+    pdf.set_auto_page_break(True, margin=12)
+    pdf.add_page()
+    for text, style, size in ((report["title"], "B", 16), (header[0], "B", 11), *[(h, "", 9) for h in header[1:]]):
+        pdf.set_font("DejaVu", style, size)
+        pdf.multi_cell(0, size * 0.5, text, new_x="LMARGIN", new_y="NEXT")
+    pdf.ln(2)
+    pdf.set_font("DejaVu", "B", 12)
+    pdf.set_fill_color(risk_colors[report["overall_risk"]])
+    pdf.set_text_color(255)
+    pdf.cell(text=f" Overall risk: {report['overall_risk'].upper()} ", fill=True, new_x="LMARGIN", new_y="NEXT")
+    pdf.set_text_color(0)
+    pdf.set_fill_color(255)
+    sections = [("Summary", "text", report["summary"]), ("Annotated image", "image", None),
+                ("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                ("Encroachments in the corridor", encroachment_head, encroachment_rows),
+                ("Vegetation in the corridor", vegetation_head, vegetation_rows),
+                ("Observations", "list", observations), ("Recommended actions", "list", report["recommended_actions"]),
+                ("Limitations", "list", report["limitations"]), ("OpenStreetMap power data", "list", osm_items)]
+    for title, kind, content in sections:
+        if kind == "image" or pdf.will_page_break(25):
+            pdf.add_page()  # the annotated image gets a page of its own; no headings alone at a page bottom
+        pdf.set_font("DejaVu", "B", 13)
+        pdf.cell(text=title, new_x="LMARGIN", new_y="NEXT")
+        pdf.set_font("DejaVu", "", 9)
+        if kind == "image":
+            pdf.image(os.path.join(folder, "annotated.png"), w=pdf.epw)
+        elif kind == "text":
+            pdf.multi_cell(0, 5, content, new_x="LMARGIN", new_y="NEXT")
+        elif kind == "list":
+            for item in content:
+                pdf.multi_cell(0, 5, f"•  {item}", new_x="LMARGIN", new_y="NEXT")
+        elif content:  # table
+            pdf.set_font("DejaVu", "", 8)
+            widths = [4 if h == "#" else 30 if h in ("Description", "Evidence") else 12 for h in kind]
+            with pdf.table(col_widths=widths, text_align="LEFT",
+                           headings_style=FontFace(emphasis="BOLD", fill_color=(243, 243, 243))) as table:
+                for row in [kind, *content]:
+                    table.row(row)
+        else:
+            pdf.cell(text="None found.", new_x="LMARGIN", new_y="NEXT")
+        pdf.ln(4)
+    pdf.output(os.path.join(folder, "report.pdf"))
     return folder
 
 

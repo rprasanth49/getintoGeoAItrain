@@ -10,7 +10,7 @@ The script has five functions, run in order:
 | 2 | `export_imagery(extent)` | Searches the Planetary Computer NAIP catalogue, takes every tile from the newest year that overlaps the extent, reads only the part inside the extent and mosaics it. Returns the image and its source (year, capture dates, tile IDs). |
 | 3 | `get_osm_data(extent)` | Gets OpenStreetMap power lines, poles/towers, substations and roads (free Overpass API). Buffers the overhead lines into the **corridor polygon** (`CORRIDOR_WIDTH_FT` = 60 ft total, 30 ft each side of the line). |
 | 4 | `analyze_imagery(image, source, lat, lon, area_km, osm)` | Darkens everything outside the corridor, cuts the image into tiles of at most 1600 px, and sends Claude an overview plus only the tiles that contain corridor, in one request. Claude returns deficiencies and vegetation sections, each with a risk level, confidence, evidence and an `is_inference` flag. If OSM has no lines here, Claude looks for visible lines itself. |
-| 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.md`, `report.json` and `corridor.geojson` |
+| 5 | `generate_report(image, source, report, lat, lon, area_km, osm)` | Saves the annotated image, `report.html`, `report.pdf`, `report.md`, `report.json` and `corridor.geojson` |
 
 The inspection prompt (`PROMPT`) and the JSON shape Claude must follow (`REPORT_SCHEMA`) are at the top of the file. To change the corridor width, edit `CORRIDOR_WIDTH_FT`.
 
@@ -52,6 +52,7 @@ Each run gets its own folder, `output/<lat>_<lon>_<YYYYmmdd-HHMMSS>/` (git-ignor
 - `report.html`: the full report with the image built in. The imagery capture date (per tile, and the range if tiles differ) is shown at the top. Open it in any browser (`open output/*/report.html`).
 - `annotated.png`: the image with the corridor (cyan), OSM lines and poles, deficiency boxes (D1, D2, …) and vegetation boxes (V1, V2, …) coloured by risk, plus a vegetation-cover chart.
 - `corridor.geojson`: the 60 ft corridor polygon in longitude/latitude, ready for QGIS or ArcGIS.
+- `report.pdf`: the same report as a PDF (landscape Letter), for printing or emailing.
 - `report.md`: the same report in Markdown (Cmd+Shift+V in VS Code to preview).
 - `report.json`: Claude's structured output plus the OSM data.
 - `scene.png`: the raw NAIP image.
