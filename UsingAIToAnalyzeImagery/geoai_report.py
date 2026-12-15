@@ -426,10 +426,44 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         scale = max(1, round(500 / max(crop.size)))  # enlarge small crops; nearest keeps the real pixels sharp
         crop = crop.resize((crop.width * scale, crop.height * scale), Image.NEAREST)
         draw = ImageDraw.Draw(crop)
+        to_crop = lambda pt: ((pt[0] - left) * scale, (pt[1] - top) * scale)  # full-image px -> close-up px
+        lw = max(2, crop.width // 250)
+        legend = (("cyan", "OSM power line / pole"), ("#66ccff", "corridor edge"), ("white", "road"),
+                  ("magenta", "substation"))
+        font_size = max(16, crop.width // 35)
+        while font_size > 8 and sum(draw.textlength(label, font=ImageFont.load_default(size=font_size))
+                                    + font_size * 2.3 for _, label in legend) > crop.width:
+            font_size -= 1  # shrink the legend until it fits the close-up width
+        font = ImageFont.load_default(size=font_size)
+        if osm.get("corridor_px"):  # OSM data on the close-up: corridor edge, roads, power lines, poles, substations
+            corridor = shape(osm["corridor_px"])
+            for polygon in getattr(corridor, "geoms", [corridor]):
+                for ring in [polygon.exterior, *polygon.interiors]:
+                    draw.line([to_crop(pt) for pt in ring.coords], fill="#66ccff", width=lw)
+        for road in osm.get("roads", []):
+            if len(road["px"]) > 1:
+                draw.line([to_crop(pt) for pt in road["px"]], fill="white", width=lw)
+        for line in osm.get("lines", []):
+            if len(line["px"]) > 1:
+                draw.line([to_crop(pt) for pt in line["px"]], fill="cyan", width=lw * 2)
+        r = lw * 3
+        for support in osm.get("supports", []):
+            x, y = to_crop(support["px"])
+            draw.ellipse([x - r, y - r, x + r, y + r], fill="cyan", outline="black")
+        for station in osm.get("substations", []):
+            x, y = to_crop(station["px"])
+            draw.rectangle([x - r * 2, y - r * 2, x + r * 2, y + r * 2], fill="magenta", outline="black")
         box = [(x0 - left) * scale, (y0 - top) * scale, (x1 - left) * scale, (y1 - top) * scale]
         draw.rectangle(box, outline=risk_colors[e["severity"]], width=max(4, crop.width // 150))
         draw.text((box[0] + 4, box[1] + 2), f"E{n}", fill="white", stroke_width=2, stroke_fill="black",
                   font=ImageFont.load_default(size=max(22, crop.width // 25)))
+        legend_h = font.size * 1.6  # legend strip along the bottom
+        draw.rectangle([0, crop.height - legend_h, crop.width, crop.height], fill="black")
+        x, y = 6, crop.height - legend_h / 2
+        for color, label in legend:
+            draw.rectangle([x, y - font.size / 3, x + font.size, y + font.size / 3], fill=color)
+            draw.text((x + font.size * 1.3, y), label, fill="white", font=font, anchor="lm")
+            x += font.size * 1.3 + draw.textlength(label, font=font) + font.size
         crop.save(os.path.join(folder, "closeups", f"E{n}.png"))
         closeups.append((f"closeups/E{n}.png", f"E{n} · {e['type'].replace('_', ' ')} · "
                          f"{e['distance_to_conductor'].replace('_', ' ')} · {e['severity']}"))
