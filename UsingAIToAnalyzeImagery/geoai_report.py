@@ -9,7 +9,7 @@ Steps:
     2. export_imagery    - read NAIP aerial imagery (Microsoft Planetary Computer) for that extent
     3. get_osm_data      - OpenStreetMap power lines, poles/towers, substations and roads, and the power line
                            corridor polygon (CORRIDOR_WIDTH_FT wide, centred on the lines)
-    4. analyze_imagery   - Claude inspects the corridor for pole/line deficiencies and vegetation encroachment
+    4. analyze_imagery   - Claude inspects the corridor for pole/line deficiencies, vegetation and other encroachments
     5. generate_report   - annotated image + HTML and Markdown report + JSON + corridor GeoJSON, in output/
 """
 import base64
@@ -58,10 +58,19 @@ Areas outside the corridor are darkened; focus on the bright corridor.
 Find and report:
 1. Power line and pole deficiencies that can be seen from above: leaning or fallen poles/towers (look at
    shadow direction and length), damaged or burnt structures, sagging, broken or down conductors, missing
-   spans, structures or buildings encroaching on the corridor, washouts/erosion at structures, blocked access.
+   spans, washouts/erosion at structures, blocked access.
 2. Vegetation in the corridor: for each corridor section with trees or shrubs, estimate vegetation cover %,
    how close the vegetation gets to the conductors, and a risk level. Trees overhanging or touching the
    conductors, or tall trees that could fall into the line, are high or critical risk.
+3. Encroachments: anything other than vegetation that is inside the corridor and should not be there, or
+   that limits access, clearance or safe work. Look for buildings and houses, sheds, garages, barns, carports,
+   fences and walls, swimming pools, parked vehicles, trailers, RVs, boats, heavy equipment or cranes,
+   stored materials, debris or dumping, new construction or earthworks (bare graded soil, foundations, building
+   footprints), storage tanks, signs or billboards, antennas, and gardens or other land use built up under the
+   line. For each one say what it is, whether it is directly under the conductors or how far from them, and a
+   severity: anything under or very close to the conductors, tall, or permanent (buildings, pools, cranes) is
+   high or critical; small or movable items near the corridor edge are low or medium. Do not report the utility's
+   own poles, towers, substations or access roads, or public roads crossing the corridor, as encroachments.
 
 Rules:
 - Describe ONLY what is visible. Give visual evidence for every finding (shape, colour, texture, shadow).
@@ -81,7 +90,7 @@ LOCATED = {"tile": {"type": "integer"}, "bbox_px": {"type": "array", "items": {"
            "evidence": {"type": "string"}, "confidence": CONFIDENCE, "is_inference": {"type": "boolean"}}
 REPORT_SCHEMA = {
     "type": "object", "additionalProperties": False,
-    "required": ["title", "summary", "overall_risk", "deficiencies", "vegetation", "observations",
+    "required": ["title", "summary", "overall_risk", "deficiencies", "vegetation", "encroachments", "observations",
                  "recommended_actions", "limitations"],
     "properties": {
         "title": {"type": "string"},
@@ -92,7 +101,7 @@ REPORT_SCHEMA = {
             "required": ["type", "description", "severity", *LOCATED],
             "properties": {"type": {"type": "string", "enum": [
                                "leaning_or_fallen_structure", "damaged_structure", "sagging_or_down_conductor",
-                               "structure_encroachment", "erosion_or_access_issue", "osm_mismatch", "other"]},
+                               "erosion_or_access_issue", "osm_mismatch", "other"]},
                            "description": {"type": "string"}, "severity": RISK, **LOCATED}}},
         "vegetation": {"type": "array", "items": {
             "type": "object", "additionalProperties": False,
@@ -103,6 +112,17 @@ REPORT_SCHEMA = {
                            "closest_to_conductor": {"type": "string", "enum": [
                                "overhanging_or_touching", "within_15ft", "15_to_50ft", "50_to_100ft"]},
                            "risk": RISK, **LOCATED}}},
+        "encroachments": {"type": "array", "items": {
+            "type": "object", "additionalProperties": False,
+            "required": ["type", "description", "distance_to_conductor", "severity", *LOCATED],
+            "properties": {"type": {"type": "string", "enum": [
+                               "building", "shed_or_outbuilding", "fence_or_wall", "pool", "vehicle_or_equipment",
+                               "stored_material_or_debris", "new_construction_or_earthworks", "tank",
+                               "sign_or_tower", "other"]},
+                           "description": {"type": "string"},
+                           "distance_to_conductor": {"type": "string", "enum": [
+                               "directly_under", "within_15ft", "15_to_50ft", "50_to_100ft"]},
+                           "severity": RISK, **LOCATED}}},
         "observations": {"type": "array", "items": {
             "type": "object", "additionalProperties": False, "required": ["statement", "confidence", "is_inference"],
             "properties": {"statement": {"type": "string"}, "confidence": CONFIDENCE,
@@ -297,7 +317,7 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
     if response.stop_reason != "end_turn":
         sys.exit(f"Claude stopped early: {response.stop_reason}")
     report = json.loads(next(block.text for block in response.content if block.type == "text"))
-    for finding in report["deficiencies"] + report["vegetation"]:  # tile pixel box -> full-image pixel box
+    for finding in report["deficiencies"] + report["vegetation"] + report["encroachments"]:  # tile pixel box -> full-image pixel box
         x, y = tiles[min(max(finding["tile"], 0), len(tiles) - 1)]
         finding["bbox_px"] = [v + (x if i % 2 == 0 else y) for i, v in enumerate(finding["bbox_px"][:4])]
     print(f"   {sent} of {len(tiles)} tiles + overview, {response.usage.input_tokens} input / "
@@ -338,12 +358,13 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
     for station in osm.get("substations", []):
         ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
-    for prefix, findings, level in (("V", report["vegetation"], "risk"), ("D", report["deficiencies"], "severity")):
-        for n, item in enumerate(findings, 1):  # vegetation boxes (V1..) and deficiency boxes (D1..)
+    for prefix, findings, level in (("V", report["vegetation"], "risk"), ("E", report["encroachments"], "severity"),
+                                    ("D", report["deficiencies"], "severity")):
+        for n, item in enumerate(findings, 1):  # vegetation (V1..), encroachment (E1..) and deficiency (D1..) boxes
             x0, y0, x1, y1 = item["bbox_px"][:4]
             color = risk_colors[item[level]]
             ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec=color,
-                                           lw=3 if prefix == "D" else 2, ls="--" if item["is_inference"] else "-"))
+                                           lw=2 if prefix == "V" else 3, ls="--" if item["is_inference"] else "-"))
             ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9, fontweight="bold", va="bottom",
                     bbox={"fc": color, "ec": "none", "pad": 1})
     size = image.width
@@ -355,7 +376,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
                  f"imagery captured {source['capture_date']}\n"
                  f"cyan area = {CORRIDOR_WIDTH_FT} ft wide corridor along OSM lines · D = deficiency · "
-                 f"V = vegetation · box colour = risk (yellow low → dark red critical) · dashed = inferred")
+                 f"E = encroachment · V = vegetation · box colour = risk (yellow low → dark red critical) · dashed = inferred")
 
     veg = report["vegetation"]
     if veg:
@@ -379,7 +400,10 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     vegetation_rows = [[f"V{n}", v["section"], v["vegetation_type"], f"{v['cover_percent']:.0f}%",
                         nice(v["closest_to_conductor"]), v["risk"], v["evidence"], tag(v)]
                        for n, v in enumerate(veg, 1)]
+    encroachment_rows = [[f"E{n}", nice(e["type"]), nice(e["distance_to_conductor"]), e["severity"],
+                          e["description"], e["evidence"], tag(e)] for n, e in enumerate(report["encroachments"], 1)]
     deficiency_head = ["#", "Type", "Severity", "Description", "Evidence", "Confidence"]
+    encroachment_head = ["#", "Type", "Distance to conductor", "Severity", "Description", "Evidence", "Confidence"]
     vegetation_head = ["#", "Section", "Type", "Cover", "Closest to conductor", "Risk", "Evidence", "Confidence"]
     observations = [f"{o['statement']} ({tag(o)})" for o in report["observations"]]
     if osm:
@@ -406,6 +430,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
           f"**Overall risk: {report['overall_risk'].upper()}**", "", "## Summary", report["summary"], "",
           "![Annotated image](annotated.png)", ""]
     for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                              ("Encroachments in the corridor", encroachment_head, encroachment_rows),
                               ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
         md += [f"## {title}", ""]
         md += ([f"| {' | '.join(head)} |", "|" + "---|" * len(head)] + [f"| {' | '.join(r)} |" for r in rows]
@@ -426,6 +451,7 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
             f"<h2>Summary</h2><p>{escape(report['summary'])}</p>",
             f'<img src="data:image/png;base64,{image_b64}" alt="Annotated image">']
     for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                              ("Encroachments in the corridor", encroachment_head, encroachment_rows),
                               ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
         body.append(f"<h2>{title}</h2>")
         body.append("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
