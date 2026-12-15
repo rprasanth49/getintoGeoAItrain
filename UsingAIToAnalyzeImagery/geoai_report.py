@@ -10,7 +10,7 @@ Steps:
     3. get_osm_data      - OpenStreetMap power lines, poles/towers, substations and roads, and the power line
                            corridor polygon (CORRIDOR_WIDTH_FT wide, centred on the lines)
     4. analyze_imagery   - Claude inspects the corridor for pole/line deficiencies, vegetation and other encroachments
-    5. generate_report   - annotated image + HTML, PDF and Markdown report + JSON + corridor GeoJSON, in output/
+    5. generate_report   - annotated images + HTML, PDF and Markdown report + JSON + corridor GeoJSON, in output/
 """
 import base64
 import json
@@ -327,7 +327,7 @@ def analyze_imagery(image, source, lat, lon, area_km, osm):
 
 
 def generate_report(image, source, report, lat, lon, area_km, osm):
-    """5. Save annotated image, HTML + PDF + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
+    """5. Save annotated images, HTML + PDF + Markdown report, JSON and corridor GeoJSON to output/<lat>_<lon>_<date-time>/."""
     folder = os.path.join(os.path.dirname(os.path.abspath(__file__)), "output",
                           f"{lat}_{lon}_{datetime.now():%Y%m%d-%H%M%S}")  # unique folder per run
     os.makedirs(folder)
@@ -340,69 +340,79 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
                 "type": "Feature", "geometry": osm["corridor_lonlat"],
                 "properties": {"width_ft": CORRIDOR_WIDTH_FT, "acres": osm["corridor_acres"]}}]}, f)
 
-    # Annotated image (left) and vegetation chart (right).
+    # Two annotated images, each with a side panel: annotated.png = deficiencies + vegetation (vegetation chart),
+    # annotated_encroachments.png = encroachments only (list of encroachments).
     risk_colors = {"low": "#ffd92f", "medium": "#fc8d62", "high": "#e31a1c", "critical": "#990000"}
-    fig, (ax, chart) = plt.subplots(1, 2, figsize=(24, 14), gridspec_kw={"width_ratios": [2, 1]})
-    ax.imshow(image)
-    ax.axis("off")
-    if osm.get("corridor_px"):  # corridor polygon, light cyan fill
-        corridor = shape(osm["corridor_px"])
-        for polygon in getattr(corridor, "geoms", [corridor]):
-            ax.add_patch(patches.Polygon(list(polygon.exterior.coords), fc="cyan", alpha=0.12, ec="cyan", lw=1.5))
-    for road in osm.get("roads", []):  # OSM roads in white
-        if len(road["px"]) > 1:
-            ax.plot(*zip(*road["px"]), color="white", lw=0.7, alpha=0.5)
-    for line in osm.get("lines", []):  # OSM power lines in cyan, poles/towers as dots, substations as squares
-        if len(line["px"]) > 1:
-            ax.plot(*zip(*line["px"]), color="cyan", lw=1.5, ls=":" if line["type"] == "cable" else "-")
-    for support in osm.get("supports", []):
-        ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
-    for station in osm.get("substations", []):
-        ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
-    for prefix, findings, level in (("V", report["vegetation"], "risk"), ("E", report["encroachments"], "severity"),
-                                    ("D", report["deficiencies"], "severity")):
-        for n, item in enumerate(findings, 1):  # vegetation (V1..), encroachment (E1..) and deficiency (D1..) boxes
-            x0, y0, x1, y1 = item["bbox_px"][:4]
-            color = risk_colors[item[level]]
-            ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec=color,
-                                           lw=2 if prefix == "V" else 3, ls="--" if item["is_inference"] else "-",
-                                           hatch="///" if prefix == "E" else None))  # encroachments are hatched
-            ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9 if prefix == "V" else 11, fontweight="bold",
-                    va="bottom", bbox={"fc": color, "ec": "white" if prefix == "E" else "none", "pad": 1.5})
-    legend = [patches.Patch(fc="cyan", alpha=0.3, ec="cyan", label=f"{CORRIDOR_WIDTH_FT} ft corridor"),
-              plt.Line2D([], [], color="cyan", lw=1.5, label="OSM power line"),
-              plt.Line2D([], [], ls="", marker="o", color="cyan", mec="black", label="OSM pole / tower"),
-              plt.Line2D([], [], ls="", marker="s", color="magenta", mec="black", label="OSM substation"),
-              patches.Patch(fill=False, ec="black", lw=3, label=f"D = deficiency ({len(report['deficiencies'])})"),
-              patches.Patch(fill=False, ec="black", lw=3, hatch="///",
-                            label=f"E = encroachment ({len(report['encroachments'])})"),
-              patches.Patch(fill=False, ec="black", lw=2, label=f"V = vegetation ({len(report['vegetation'])})"),
-              patches.Patch(fill=False, ec="black", lw=2, ls="--", label="dashed = inferred"),
-              *[patches.Patch(color=c, label=f"{level} risk") for level, c in risk_colors.items()]]
-    ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=6, fontsize=10)  # below the image
-    size = image.width
-    ax.set_xlim(0, size)
-    ax.set_ylim(size, 0)
-    bar_px = 500 / (area_km * 1000 / size)  # 500 m scale bar
-    ax.plot([size * 0.03, size * 0.03 + bar_px], [size * 0.96] * 2, color="white", lw=4)
-    ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
-    ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
-                 f"imagery captured {source['capture_date']}\n"
-                 f"{len(report['deficiencies'])} deficiencies (D) · {len(report['encroachments'])} encroachments (E, hatched) · "
-                 f"{len(report['vegetation'])} vegetation sections (V) · box colour = risk")
-
+    names = {"D": "deficiencies", "V": "vegetation sections", "E": "encroachments"}
     veg = report["vegetation"]
-    if veg:
-        chart.barh([f"V{n} {v['section'][:28]}" for n, v in enumerate(veg, 1)], [v["cover_percent"] for v in veg],
-                   color=[risk_colors[v["risk"]] for v in veg])
-        chart.invert_yaxis()
-        chart.set_xlim(0, 100)
-    else:
-        chart.text(0.5, 0.5, "No vegetation sections reported", ha="center", transform=chart.transAxes)
-    chart.set_xlabel("vegetation cover in corridor section (%)")
-    chart.set_title("Vegetation encroachment by section")
-    fig.tight_layout()
-    fig.savefig(os.path.join(folder, "annotated.png"), dpi=150)
+    for filename, groups in (("annotated.png", (("V", veg, "risk"), ("D", report["deficiencies"], "severity"))),
+                             ("annotated_encroachments.png", (("E", report["encroachments"], "severity"),))):
+        fig, (ax, chart) = plt.subplots(1, 2, figsize=(24, 14), gridspec_kw={"width_ratios": [2, 1]})
+        ax.imshow(image)
+        ax.axis("off")
+        if osm.get("corridor_px"):  # corridor polygon, light cyan fill
+            corridor = shape(osm["corridor_px"])
+            for polygon in getattr(corridor, "geoms", [corridor]):
+                ax.add_patch(patches.Polygon(list(polygon.exterior.coords), fc="cyan", alpha=0.12, ec="cyan", lw=1.5))
+        for road in osm.get("roads", []):  # OSM roads in white
+            if len(road["px"]) > 1:
+                ax.plot(*zip(*road["px"]), color="white", lw=0.7, alpha=0.5)
+        for line in osm.get("lines", []):  # OSM power lines in cyan, poles/towers as dots, substations as squares
+            if len(line["px"]) > 1:
+                ax.plot(*zip(*line["px"]), color="cyan", lw=1.5, ls=":" if line["type"] == "cable" else "-")
+        for support in osm.get("supports", []):
+            ax.plot(*support["px"], "o", color="cyan", ms=5 if support["type"] == "tower" else 3, mec="black", mew=0.5)
+        for station in osm.get("substations", []):
+            ax.plot(*station["px"], "s", color="magenta", ms=9, mec="black")
+        for prefix, findings, level in groups:  # V1.., D1.. or E1.. boxes, coloured by risk
+            for n, item in enumerate(findings, 1):
+                x0, y0, x1, y1 = item["bbox_px"][:4]
+                color = risk_colors[item[level]]
+                ax.add_patch(patches.Rectangle((x0, y0), x1 - x0, y1 - y0, fill=False, ec=color,
+                                               lw=2 if prefix == "V" else 3, ls="--" if item["is_inference"] else "-"))
+                ax.text(x0, y0, f"{prefix}{n}", color="white", fontsize=9 if prefix == "V" else 11,
+                        fontweight="bold", va="bottom", bbox={"fc": color, "ec": "none", "pad": 1.5})
+        legend = [patches.Patch(fc="cyan", alpha=0.3, ec="cyan", label=f"{CORRIDOR_WIDTH_FT} ft corridor"),
+                  plt.Line2D([], [], color="cyan", lw=1.5, label="OSM power line"),
+                  plt.Line2D([], [], ls="", marker="o", color="cyan", mec="black", label="OSM pole / tower"),
+                  plt.Line2D([], [], ls="", marker="s", color="magenta", mec="black", label="OSM substation"),
+                  *[patches.Patch(fill=False, ec="black", lw=3 if p != "V" else 2, label=f"{p} = {names[p]} ({len(f)})")
+                    for p, f, _ in groups],
+                  patches.Patch(fill=False, ec="black", lw=2, ls="--", label="dashed = inferred"),
+                  *[patches.Patch(color=c, label=f"{level} risk") for level, c in risk_colors.items()]]
+        ax.legend(handles=legend, loc="upper center", bbox_to_anchor=(0.5, 0), ncol=6, fontsize=10)  # below the image
+        size = image.width
+        ax.set_xlim(0, size)
+        ax.set_ylim(size, 0)
+        bar_px = 500 / (area_km * 1000 / size)  # 500 m scale bar
+        ax.plot([size * 0.03, size * 0.03 + bar_px], [size * 0.96] * 2, color="white", lw=4)
+        ax.text(size * 0.03 + bar_px / 2, size * 0.945, "500 m", color="white", ha="center", fontweight="bold")
+        ax.set_title(f"{report['title']}  ·  overall risk: {report['overall_risk'].upper()}  ·  "
+                     f"imagery captured {source['capture_date']}\n"
+                     + " · ".join(f"{len(f)} {names[p]} ({p})" for p, f, _ in groups) + " · box colour = risk")
+
+        if filename == "annotated.png":  # side panel: vegetation cover chart
+            if veg:
+                chart.barh([f"V{n} {v['section'][:28]}" for n, v in enumerate(veg, 1)],
+                           [v["cover_percent"] for v in veg], color=[risk_colors[v["risk"]] for v in veg])
+                chart.invert_yaxis()
+                chart.set_xlim(0, 100)
+            else:
+                chart.text(0.5, 0.5, "No vegetation sections reported", ha="center", transform=chart.transAxes)
+            chart.set_xlabel("vegetation cover in corridor section (%)")
+            chart.set_title("Vegetation encroachment by section")
+        else:  # side panel: list of encroachments, coloured by severity
+            chart.axis("off")
+            chart.set_title("Encroachments in the corridor")
+            for n, e in enumerate(report["encroachments"][:30], 1):
+                chart.text(0, 1 - n * 0.032, f"E{n}  {e['type'].replace('_', ' ')} · "
+                           f"{e['distance_to_conductor'].replace('_', ' ')} · {e['severity']}",
+                           fontsize=11, transform=chart.transAxes,
+                           bbox={"fc": risk_colors[e["severity"]], "ec": "none", "alpha": 0.35, "pad": 2})
+            if not report["encroachments"]:
+                chart.text(0.5, 0.5, "No encroachments reported", ha="center", transform=chart.transAxes)
+        fig.tight_layout()
+        fig.savefig(os.path.join(folder, filename), dpi=150)
     plt.close(fig)
 
     # Shared text for both report formats
@@ -446,6 +456,8 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
                               ("Encroachments in the corridor", encroachment_head, encroachment_rows),
                               ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
         md += [f"## {title}", ""]
+        if head is encroachment_head:
+            md += ["![Encroachments](annotated_encroachments.png)", ""]
         md += ([f"| {' | '.join(head)} |", "|" + "---|" * len(head)] + [f"| {' | '.join(r)} |" for r in rows]
                if rows else ["None found."])
         md.append("")
@@ -456,17 +468,21 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
         f.write("\n".join(md))
 
     # HTML report: one self-contained file (the image is embedded), opens in any browser.
-    with open(os.path.join(folder, "annotated.png"), "rb") as f:
-        image_b64 = base64.b64encode(f.read()).decode()
+    image_b64 = {}
+    for name in ("annotated.png", "annotated_encroachments.png"):
+        with open(os.path.join(folder, name), "rb") as f:
+            image_b64[name] = base64.b64encode(f.read()).decode()
     body = [f"<h1>{escape(report['title'])}</h1>", f'<p class="date">{escape(header[0])}</p>',
             *[f'<p class="meta">{escape(line)}</p>' for line in header[1:]],
             f'<p class="risk {report["overall_risk"]}">Overall risk: {report["overall_risk"].upper()}</p>',
             f"<h2>Summary</h2><p>{escape(report['summary'])}</p>",
-            f'<img src="data:image/png;base64,{image_b64}" alt="Annotated image">']
+            f'<img src="data:image/png;base64,{image_b64["annotated.png"]}" alt="Annotated image">']
     for title, head, rows in (("Pole and line deficiencies", deficiency_head, deficiency_rows),
                               ("Encroachments in the corridor", encroachment_head, encroachment_rows),
                               ("Vegetation in the corridor", vegetation_head, vegetation_rows)):
         body.append(f"<h2>{title}</h2>")
+        if head is encroachment_head:
+            body.append(f'<img src="data:image/png;base64,{image_b64["annotated_encroachments.png"]}" alt="Encroachments">')
         body.append("<table><tr>" + "".join(f"<th>{h}</th>" for h in head) + "</tr>"
                     + "".join("<tr>" + "".join(f"<td>{escape(c)}</td>" for c in r) + "</tr>" for r in rows)
                     + "</table>" if rows else "<p>None found.</p>")
@@ -512,20 +528,21 @@ def generate_report(image, source, report, lat, lon, area_km, osm):
     pdf.cell(text=f" Overall risk: {report['overall_risk'].upper()} ", fill=True, new_x="LMARGIN", new_y="NEXT")
     pdf.set_text_color(0)
     pdf.set_fill_color(255)
-    sections = [("Summary", "text", report["summary"]), ("Annotated image", "image", None),
+    sections = [("Summary", "text", report["summary"]), ("Annotated image", "image", "annotated.png"),
                 ("Pole and line deficiencies", deficiency_head, deficiency_rows),
+                ("Encroachments map", "image", "annotated_encroachments.png"),
                 ("Encroachments in the corridor", encroachment_head, encroachment_rows),
                 ("Vegetation in the corridor", vegetation_head, vegetation_rows),
                 ("Observations", "list", observations), ("Recommended actions", "list", report["recommended_actions"]),
                 ("Limitations", "list", report["limitations"]), ("OpenStreetMap power data", "list", osm_items)]
     for title, kind, content in sections:
-        if kind == "image" or pdf.will_page_break(25):
-            pdf.add_page()  # the annotated image gets a page of its own; no headings alone at a page bottom
+        if kind == "image" or pdf.will_page_break(60):
+            pdf.add_page()  # each annotated image gets a page of its own; no headings alone at a page bottom
         pdf.set_font("DejaVu", "B", 13)
         pdf.cell(text=title, new_x="LMARGIN", new_y="NEXT")
         pdf.set_font("DejaVu", "", 9)
         if kind == "image":
-            pdf.image(os.path.join(folder, "annotated.png"), w=pdf.epw)
+            pdf.image(os.path.join(folder, content), w=pdf.epw)
         elif kind == "text":
             pdf.multi_cell(0, 5, content, new_x="LMARGIN", new_y="NEXT")
         elif kind == "list":
